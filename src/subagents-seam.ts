@@ -90,7 +90,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import type { Context } from '@deepseek-ai/cordis'
+import { Context } from '@deepseek-ai/cordis'
 import { INHERIT_ROLE_ID, type FallbacksRole } from './config.ts'
 import { installRoleNotice } from './role-notice.ts'
 import { installRoleProjection } from './role-projection.ts'
@@ -584,7 +584,7 @@ export function subagentSeamOf(ctx: Context): SubagentSeam | undefined {
  * fiber teardown alone may ignore `dispose`.
  */
 export function installSubagentSeam(ctx: Context, options: SubagentSeamOptions): SubagentSeam {
-  const root = ctx.root
+  const root = ctx[Context.root]
   const state = seamStateFor(root)
   const records = state.records
   /**
@@ -927,7 +927,7 @@ export function installSubagentSeam(ctx: Context, options: SubagentSeamOptions):
   // ref-counts a shared key, so a second registration is one unit, not a
   // conflict), and that is what keeps the badge alive when another fiber of the
   // same root — including the wrapper owner — disposes.
-  disposers.push(installRoleProjection(ctx, { debug }))
+  disposers.push(installRoleProjection(ctx, { debug }).dispose)
 
   const seam: SubagentSeam = {
     records,

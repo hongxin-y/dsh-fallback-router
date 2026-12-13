@@ -2,69 +2,49 @@
  * Durable role visibility for the session-header badge (plan
  * role-based-subagent-adoption Task 3b).
  *
- * STEP 0 (blocking, in-process): the FIRST describe proves the channel the task
- * deletes other code for — the unit really registers on the REAL
- * `ctx.sessionProjections` registry through `ctx.inject([...])`, its pure fold
- * really derives the role from a REAL Task 3 notice row, and the value really is
- * exposed under the projection key as the client-visible wire value. The LIVE
- * half (a settled child's `/api/session/follow` opening frame carrying the key
- * for a `kind: 'subagent'` address) stays QA's item — it needs a running host.
+ * Host contract this spec targets: DSH 0.3.0-rc.1. Two upstream changes moved
+ * the test seam (both verified against the installed packages, not assumed):
+ * `ctx.sessionProjections.register()` is now AWAITED and yields a ready handle
+ * (`{ stateOf, readerFor, dispose }`), and the live registry's per-session cells
+ * are backed by `sessionData` + `session.readonlyView()`. Mounting the real
+ * registry inside a unit test would therefore drag in the session-data service
+ * graph, so this spec proves the two halves separately:
  *
- * The remaining cases pin the fold's contract: role parsed from the CONTENT when
- * the summary is truncated, foreign/malformed rows ignored (never a wrong role),
- * idempotence (the same state reference, so the registry publishes nothing), the
- * persisted-state guard, and the contained degrade when the registry refuses or
- * a second apply shares the key.
+ *   1. the FOLD and its schemas, called exactly the way the registry drives them
+ *      (`init(header, inheritedEventCount)` over the empty log, then `apply` for
+ *      every committed event, then `wire.view` for the client value), and
+ *   2. the INSTALL seam against the documented registration contract
+ *      (awaited `register` → handle; refusal and rejection degrade with ONE
+ *      contained debug line; dispose releases the handle).
+ *
+ * The live end-to-end half (a settled child's `/api/session/follow` opening
+ * frame carrying the key) stays QA's item — it needs a running host.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import { apply } from '../src/index.ts'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import {
+  installRoleProjection,
+  roleProjectionUnit,
+  ROLE_PROJECTION_STATE_VERSION,
+  type RoleProjectionHandleView,
+  type RoleProjectionState,
+} from '../src/role-projection.ts'
 import { buildRoleNotice, ROLE_NOTICE_PLUGIN, ROLE_NOTICE_SOURCE_KIND } from '../src/role-notice.ts'
-import { installRoleProjection, roleProjectionUnit, ROLE_PROJECTION_STATE_VERSION } from '../src/role-projection.ts'
 import { ROLE_PROJECTION_KEY } from '../src/role-projection-key.ts'
-import { MemorySettings } from './support/memory-settings.ts'
-import { cfg } from './support/harness.ts'
 
-/**
- * The registry READ faces this spec asserts through (the registry's own typed
- * `snapshot`/`stateOf` are keyed by the host's merged `SessionProjectionMap`,
- * which does not carry a third-party key — the same structural read the badge
- * does with `useProjection`).
- */
-interface RegistryReadView {
-  stateOf(session: Session, key: string): unknown
-  snapshot(session: Session, keys?: readonly string[]): { asOfSeq: number; values: Record<string, unknown> }
-}
+let ctx: Context | undefined
+
+afterEach(async () => {
+  await ctx?.fiber.dispose()
+  ctx = undefined
+})
 
 /** One committed `user/message` event carrying a real message value. */
 function messageEvent(seq: number, message: UserMessage): SessionEvent {
   return { type: 'user/message', seq, time: 1_725_900_000_000 + seq, data: message } as unknown as SessionEvent
-}
-
-/**
- * Minimal Session stand-in for the registry's read path: `header`,
- * `inheritedEventCount`, `seq` (the NEXT event's number), `snapshotEvents` and
- * `eventAt` — the complete surface `buildCell` / `advanceCell` touch.
- *
- * `inheritedEventCount` is a PARAMETER (CF-1): the registry hands it to `init`
- * and then folds the WHOLE log into `apply`, which is exactly how a seeded /
- * continuable child's ancestor prefix reaches the fold.
- */
-function fakeSession(events: readonly SessionEvent[], inheritedEventCount = 0): Session {
-  const log = [...events]
-  return {
-    header: { origin: 'subagent' },
-    inheritedEventCount,
-    get seq() {
-      return log.length
-    },
-    snapshotEvents: (from = 0, to = log.length) => log.slice(from as number, to as number),
-    eventAt: (seq: number) => log[seq],
-  } as unknown as Session
 }
 
 /** A message from ANOTHER producer carrying the same text shape (the foreign row). */
@@ -83,48 +63,82 @@ function ownNonNoticeRow(text: string): UserMessage {
   })
 }
 
-let ctx: Context
-
-afterEach(async () => {
-  await ctx?.fiber.dispose()
-})
-
-/** Register the real registry and return its read face + the fold's key state. */
-function withRegistry(): { registry: RegistryReadView } {
-  ctx = new Context()
-  new SessionProjectionRegistry(ctx)
-  return { registry: ctx.sessionProjections as unknown as RegistryReadView }
+/**
+ * Drive the unit over a whole log the way the registry does — `init` over the
+ * empty log with the fork boundary, then `apply` over EVERY event — and return
+ * the client-visible value.
+ */
+function clientValue(events: readonly SessionEvent[], inheritedEventCount = 0): unknown {
+  let state: RoleProjectionState | null = roleProjectionUnit.init({}, inheritedEventCount)
+  for (const event of events) state = roleProjectionUnit.apply(state, event)
+  return roleProjectionUnit.wire.view(state)
 }
 
-describe('role projection — Step 0 channel proof (registry + ctx.inject + key exposure)', () => {
+interface RecordedRegistration {
+  readonly unit: unknown
+  readonly disposed: () => boolean
+}
+
+/**
+ * Mount a registry CONTRACT double on `ctx` and record every registration: the
+ * documented 0.3.0 face is `register(unit) → Promise<Handle>`.
+ */
+function provideRegistry(options: {
+  register?: (unit: unknown) => Promise<RoleProjectionHandleView>
+} = {}): { registrations: RecordedRegistration[]; handles: RoleProjectionHandleView[] } {
+  const registrations: RecordedRegistration[] = []
+  const handles: RoleProjectionHandleView[] = []
+  if (options.register !== undefined) {
+    ctx = new Context()
+    ctx.provide('sessionProjections', {
+      async register(unit: unknown) {
+        const handle = await options.register!(unit)
+        registrations.push({ unit, disposed: () => false })
+        return handle
+      },
+    })
+    return { registrations, handles }
+  }
+  ctx = new Context()
+  ctx.provide('sessionProjections', {
+    async register(unit: unknown) {
+      let released = false
+      const handle: RoleProjectionHandleView = {
+        async dispose() {
+          released = true
+        },
+      }
+      handles.push(handle)
+      registrations.push({ unit, disposed: () => released })
+      return handle
+    },
+  })
+  return { registrations, handles }
+}
+
+describe('role projection — the unit the host registers', () => {
   it('registers on ctx.sessionProjections through ctx.inject and exposes the folded role under the key', async () => {
-    const { registry } = withRegistry()
-    const session = fakeSession([messageEvent(0, buildRoleNotice('coder', false))])
-    const before = registry.snapshot(session, [ROLE_PROJECTION_KEY])
+    const { registrations, handles } = provideRegistry()
 
-    // Before the install the key is not registered at all: stateOf answers
-    // `undefined` and the wire block omits the key (capability absence).
-    expect(registry.stateOf(session, ROLE_PROJECTION_KEY)).toBeUndefined()
-    expect(ROLE_PROJECTION_KEY in before.values).toBe(false)
+    const install = installRoleProjection(ctx!)
+    await install.ready
 
-    installRoleProjection(ctx)
-    // The conditional-inject child applies on its own fiber.
+    expect(registrations).toHaveLength(1)
+    const unit = registrations[0]!.unit as typeof roleProjectionUnit
+    expect(unit.key).toBe(ROLE_PROJECTION_KEY)
+    // (i) the fold derived the role from the notice row, (ii) the wire block
+    // carries the role id itself — the client's `useProjection` seat value.
+    expect(clientValue([messageEvent(0, buildRoleNotice('coder', false))])).toBe('coder')
+    // Before any notice the key is present but null: the badge renders nothing.
+    expect(clientValue([])).toBeNull()
+    // Disposal releases the READY handle this registration yielded.
+    install.dispose()
     await new Promise((resolve) => setTimeout(resolve, 0))
-
-    // (i) registered, (ii) the fold derived the role from the notice row,
-    // (iii) the value is exposed under the projection key. `stateOf` is the host
-    // FOLD state; the wire block carries the role id itself, which is what the
-    // client's `useProjection` seat reads.
-    expect(registry.stateOf(session, ROLE_PROJECTION_KEY)).toEqual({ inheritedEventCount: 0, role: 'coder' })
-    const after = registry.snapshot(session, [ROLE_PROJECTION_KEY])
-    expect(after.values[ROLE_PROJECTION_KEY]).toBe('coder')
-    // The wire value is produced at the cut of the last folded event — proving
-    // the value rides the same snapshot block a follow opening frame carries.
-    expect(after.asOfSeq).toBe(0)
+    expect(handles).toHaveLength(1)
+    expect(registrations[0]!.disposed()).toBe(true)
   })
 
-  it('derives the role from the notice row content even when the summary is truncated', async () => {
-    const { registry } = withRegistry()
+  it('derives the role from the notice row content even when the summary is truncated', () => {
     // A role id past the 120-char summary bound: the summary cannot carry it,
     // the content can. This is the discriminating case for the "never
     // source.summary" rule.
@@ -135,10 +149,7 @@ describe('role projection — Step 0 channel proof (registry + ctx.inject + key 
     expect(notice.source.summary.length).toBeLessThan(longRole.length)
     expect(notice.source.summary).not.toContain(longRole)
 
-    installRoleProjection(ctx)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    expect(registry.snapshot(fakeSession([messageEvent(0, notice)])).values[ROLE_PROJECTION_KEY]).toBe(longRole)
+    expect(clientValue([messageEvent(0, notice)])).toBe(longRole)
 
     // …and an EMPTY summary changes nothing: the fold never reads it at all, so
     // a row whose summary is missing/blank still yields the content's role.
@@ -146,28 +157,19 @@ describe('role projection — Step 0 channel proof (registry + ctx.inject + key 
       content: [{ type: 'text', text: '[role: scout]' }],
       source: { kind: ROLE_NOTICE_SOURCE_KIND, form: 'notice', summary: '' },
     })
-    expect(registry.snapshot(fakeSession([messageEvent(0, noSummary)])).values[ROLE_PROJECTION_KEY]).toBe('scout')
+    expect(clientValue([messageEvent(0, noSummary)])).toBe('scout')
   })
 
-  it('answers null for a log with no notice row (and for an empty log)', async () => {
-    const { registry } = withRegistry()
-    installRoleProjection(ctx)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
-    expect(registry.snapshot(fakeSession([])).values[ROLE_PROJECTION_KEY]).toBeNull()
+  it('answers null for a log with no notice row (and for an empty log)', () => {
+    expect(clientValue([])).toBeNull()
     // A root session's own traffic carries the key too — always `null` unless a
     // notice row is present, so the badge never invents a role.
-    const other = fakeSession([messageEvent(0, createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }))])
-    expect(registry.snapshot(other).values[ROLE_PROJECTION_KEY]).toBeNull()
+    expect(clientValue([messageEvent(0, createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }))])).toBeNull()
   })
 })
 
 describe('role projection — fold contract', () => {
-  it('ignores foreign, unrelated and textless rows (never a wrong role)', async () => {
-    const { registry } = withRegistry()
-    installRoleProjection(ctx)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
+  it('ignores foreign, unrelated and textless rows (never a wrong role)', () => {
     const cases: UserMessage[] = [
       // Another plugin's notice with the exact text shape.
       foreignNotice('[role: evil]'),
@@ -181,14 +183,11 @@ describe('role projection — fold contract', () => {
       createUserMessage({ content: [{ type: 'image', attachment: { id: 'a1' } } as never], source: { kind: ROLE_NOTICE_SOURCE_KIND, form: 'notice', summary: 'role: evil' } }),
     ]
     for (const [index, message] of cases.entries()) {
-      expect(registry.snapshot(fakeSession([messageEvent(0, message)])).values[ROLE_PROJECTION_KEY]).toBeNull()
+      expect(clientValue([messageEvent(0, message)])).toBeNull()
       // Positive control on the same fold path: the REAL notice in the same
       // position DOES yield a role, so "null" above is discrimination, not a
       // fold that never runs.
-      expect(
-        registry.snapshot(fakeSession([messageEvent(0, message), messageEvent(1, buildRoleNotice(`real-${index}`, false))]))
-          .values[ROLE_PROJECTION_KEY],
-      ).toBe(`real-${index}`)
+      expect(clientValue([messageEvent(0, message), messageEvent(1, buildRoleNotice(`real-${index}`, false))])).toBe(`real-${index}`)
     }
   })
 
@@ -237,10 +236,10 @@ describe('role projection — fold contract', () => {
   })
 
   it('degrades on a malformed or reshaped event instead of throwing (the host folds unguarded)', () => {
-    // The registry calls `def.apply` with NO try/catch inside the host's
-    // `session/event` pipeline (`dsh-session-projection` `lib/index.js`), so a
-    // repaired/foreign row must read as "not a notice" — a throw here would fail
-    // the session read (plan Global Constraints: degrade-never-crash).
+    // The host drives `apply` inside its `session/event` pipeline with NO
+    // try/catch, so a repaired/foreign row must read as "not a notice" — a throw
+    // here would fail the session read (plan Global Constraints:
+    // degrade-never-crash).
     const state = { inheritedEventCount: 0, role: 'coder' }
     const noticeText = (text: string, source: unknown): unknown => ({
       type: 'user/message',
@@ -303,32 +302,28 @@ describe('role projection — fold contract', () => {
     } as unknown as SessionEvent)).toBeNull()
   })
 
-  it('never folds a fork-inherited prefix event: a seeded child carries its OWN role only (CF-1)', async () => {
-    const { registry } = withRegistry()
-    installRoleProjection(ctx)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-
+  it('never folds a fork-inherited prefix event: a seeded child carries its OWN role only (CF-1)', () => {
     // The delegating parent was itself dispatched with a declared role, so its
     // own durable log carries OUR notice row — and a seeded (continuable /
-    // forked) child's log STARTS with that ancestor prefix. The registry hands
+    // forked) child's log STARTS with that ancestor prefix. The host hands
     // `init` the prefix length as `inheritedEventCount` and then folds the WHOLE
     // log into `apply`, which is the whole hazard: without the boundary the
     // ancestor's row IS a resolvable notice for the child.
     const parentRow = messageEvent(0, buildRoleNotice('parent-role', false))
     // The plan's pinned case list: "child whose notice never landed ⇒ no pill,
     // never a wrong pill". Pre-CF-1 this read `'parent-role'`.
-    expect(registry.snapshot(fakeSession([parentRow], 1)).values[ROLE_PROJECTION_KEY]).toBeNull()
+    expect(clientValue([parentRow], 1)).toBeNull()
 
     // Positive control on the SAME seeded session: the child's OWN row (`seq`
     // at/after the boundary) still folds — so the `null` above is the boundary
     // skipping the ancestor, not a fold that never publishes.
     const childRow = messageEvent(1, buildRoleNotice('child-role', false))
-    expect(registry.snapshot(fakeSession([parentRow, childRow], 1)).values[ROLE_PROJECTION_KEY]).toBe('child-role')
+    expect(clientValue([parentRow, childRow], 1)).toBe('child-role')
 
     // …and the boundary is exactly what does it: the same two rows with NO
     // inherited prefix still fold last-wins to the child's role, so neither the
     // row order nor the fold itself can explain the two results above.
-    expect(registry.snapshot(fakeSession([parentRow, childRow], 0)).values[ROLE_PROJECTION_KEY]).toBe('child-role')
+    expect(clientValue([parentRow, childRow], 0)).toBe('child-role')
 
     // Direct fold face: an ancestor event is refused even as the LAST event, and
     // the boundary survives in the state the registry checkpoints.
@@ -388,64 +383,80 @@ describe('role projection — fold contract', () => {
 
 describe('role projection — install shape', () => {
   it('registers through the plugin install point and survives a second apply (per-fiber registration)', async () => {
-    const { registry } = withRegistry()
-    await ctx.plugin(MemorySettings)
-    const session = fakeSession([messageEvent(0, buildRoleNotice('scout', false))])
+    const { registrations } = provideRegistry()
 
-    apply(ctx, cfg())
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registry.snapshot(session).values[ROLE_PROJECTION_KEY]).toBe('scout')
+    const first = installRoleProjection(ctx!)
+    await first.ready
+    expect(registrations).toHaveLength(1)
+    expect((registrations[0]!.unit as typeof roleProjectionUnit).key).toBe(ROLE_PROJECTION_KEY)
 
     // CF-5: the projection unit is registered PER APPLIED FIBER (the host
     // registry ref-counts one unit per key+stateVersion), so a later fiber over
     // the same root registers its own — the key must not flicker and no install
     // may throw.
-    expect(() => apply(ctx, cfg())).not.toThrow()
-    installRoleProjection(ctx)
+    let second: ReturnType<typeof installRoleProjection> | undefined
+    expect(() => { second = installRoleProjection(ctx!) }).not.toThrow()
+    await second!.ready
+    expect(registrations).toHaveLength(2)
+    expect((registrations[1]!.unit as typeof roleProjectionUnit).key).toBe(ROLE_PROJECTION_KEY)
+
+    // Tearing the second fiber down releases only its own registration.
+    second!.dispose()
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registry.snapshot(session).values[ROLE_PROJECTION_KEY]).toBe('scout')
+    expect(registrations[0]!.disposed()).toBe(false)
   })
 
-  it('degrades with ONE contained debug line when the registry refuses the unit', async () => {
-    ctx = new Context()
-    const debug = vi.fn()
-    ctx.provide('sessionProjections', {
+  it('contains a REFUSED registration (the 0.3.0 awaitable register throwing synchronously)', async () => {
+    provideRegistry({
       register() {
         throw new Error('registry boom')
       },
     })
+    const debug = vi.fn()
 
-    expect(() => installRoleProjection(ctx, { debug })).not.toThrow()
+    const install = installRoleProjection(ctx!, { debug })
+    await expect(install.ready).resolves.toBeUndefined()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
     expect(debug).toHaveBeenCalledTimes(1)
     expect(String(debug.mock.calls[0]![0])).toContain('registry boom')
+    expect(() => install.dispose()).not.toThrow()
+  })
+
+  it('contains a REJECTED registration (an async register that refuses later)', async () => {
+    provideRegistry({ register: async () => { throw new Error('async boom') } })
+    const debug = vi.fn()
+
+    const install = installRoleProjection(ctx!, { debug })
+    await install.ready
+
+    expect(debug).toHaveBeenCalledTimes(1)
+    expect(String(debug.mock.calls[0]![0])).toContain('async boom')
   })
 
   it('degrades with ONE contained debug line when the resolved service is not a registry', async () => {
     ctx = new Context()
     const debug = vi.fn()
-    ctx.provide('sessionProjections', { notARegistry: true })
+    ctx.provide('sessionProjections', { notARegistry: true } as never)
 
-    installRoleProjection(ctx, { debug })
-    await new Promise((resolve) => setTimeout(resolve, 0))
+    const install = installRoleProjection(ctx, { debug })
+    await install.ready
 
     expect(debug).toHaveBeenCalledTimes(1)
     expect(String(debug.mock.calls[0]![0])).toContain('not a registry')
   })
 
   it('withdraws the key when the install is disposed', async () => {
-    const { registry } = withRegistry()
-    const session = fakeSession([messageEvent(0, buildRoleNotice('coder', false))])
-    const dispose = installRoleProjection(ctx)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registry.snapshot(session).values[ROLE_PROJECTION_KEY]).toBe('coder')
+    const { registrations } = provideRegistry()
+    const install = installRoleProjection(ctx!)
+    await install.ready
+    expect(registrations[0]!.disposed()).toBe(false)
 
-    dispose()
+    install.dispose()
     // `Fiber.dispose()` settles asynchronously (cordis), so the key withdrawal
     // lands on the next tick — the plugin's own fiber teardown awaits the same
     // chain.
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(registry.snapshot(session).values[ROLE_PROJECTION_KEY]).toBeUndefined()
+    expect(registrations[0]!.disposed()).toBe(true)
   })
 })

@@ -116,7 +116,7 @@ export { FallbacksSettingsController, FALLBACKS_SETTINGS_NS } from './fallbacks-
  * here or the fiber walk throws `cannot get property "remote.llm" without
  * inject`. `remote` stays for the `$on` invalidation face.
  */
-export const inject = ['slots', 'locale', 'connection', 'remote', 'uiConversation', 'remote.llm', 'remote.settings', 'remote.session']
+export const inject = ['slots', 'locale', 'connection', 'remote', 'uiConversation', 'remote.llm', 'remote.models', 'remote.settings', 'remote.session']
 
 /**
  * The session the client is LOOKING at, derived from the sessions-list

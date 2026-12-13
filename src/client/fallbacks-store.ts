@@ -27,13 +27,14 @@
 
 // Host re-home: the connection client entry dropped the apiproxy-era view
 // types; they now live with their owner packages, re-exported through the
-// remotes assembly barrel (`ModelProviderGroup`/`SessionFollow*` →
-// api-session-controller types, `SettingsNamespaceView`/`SettingsDescribeValue`
+// remotes assembly barrel (`SessionFollow*` → api-session-controller types,
+// `SettingsNamespaceView`/`SettingsDescribeValue`
 // → dsh-settings types, `LlmConfigurableProvider` → dsh-llm types).
 import type {
-  LlmConfigurableProvider, ModelCatalog, ModelProviderGroup, SessionFollowFrame,
+  LlmConfigurableProvider, SessionFollowFrame,
   SessionFollowRequest, SessionId, SettingsDescribeValue, SettingsNamespaceView,
 } from '@deepseek-ai/dsh-api-remotes/client'
+import type { ModelCatalog, ModelProviderGroup } from '@deepseek-ai/dsh-api-settings-controller/types'
 import type { SessionEventLikeEntry } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ClientConnectionRpc } from '@deepseek-ai/dsh-client-connection/client'
 import {
@@ -1018,8 +1019,6 @@ export interface FallbacksLlmRemote {
  * (`ctx.remote.session`; api-session-controller `@Remote` methods).
  */
 export interface FallbacksSessionRemote {
-  /** Host-generation model catalog: provider groups plus per-provider failures. */
-  modelCatalog(): Promise<RemoteResult<ModelCatalog>>
   /**
    * Live event stream for one durable session address; the opening snapshot
    * frame carries the tail page this store reads, then the stream is
@@ -1040,6 +1039,7 @@ export interface FallbacksSessionRemote {
 export interface FallbacksRemote {
   readonly settings: FallbacksSettingsRemote
   readonly llm: FallbacksLlmRemote
+  readonly models: { catalog(): Promise<RemoteResult<ModelCatalog>> }
   readonly session: FallbacksSessionRemote
 }
 
@@ -1206,7 +1206,7 @@ export class FallbacksSettingsController {
     try {
       const [providersResponse, catalogResponse] = await Promise.all([
         this.api.llm.listConfigurableProviders(),
-        this.api.session.modelCatalog(),
+        this.api.models.catalog(),
       ])
       if (generation !== this.catalogGeneration) return
       if (!providersResponse.ok) throw providersResponse.error

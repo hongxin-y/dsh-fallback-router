@@ -46,7 +46,7 @@ export interface FallbacksCommandAgent {
   readonly id: string
   readonly options?: { readonly provider?: string; readonly model?: string }
   readonly session: {
-    readonly header?: { readonly origin?: Origin }
+    readonly header?: { readonly origin?: string }
     readonly snapshotEvents: () => readonly unknown[]
   }
 }

@@ -50,7 +50,7 @@ import {
   switchEvents,
   type AgentHarness,
 } from './support/harness.ts'
-import { installModelSelectionStub, type ModelSelectionRef } from './support/model-selection-stub.ts'
+import { installModelSelectionStub } from './support/model-selection-stub.ts'
 
 let ctx: Context
 
@@ -378,18 +378,18 @@ describe('no-op regression (AC-8)', () => {
   })
 })
 
-describe('composition order with model-selection (T3 review ⚠️3)', () => {
-  /** The default composition: an active selection exists only when the user picked one. */
-  function noSelection(): ModelSelectionRef {
-    return { current: undefined, assembled: undefined }
-  }
-
-  it('keeps fallback switching intact when model-selection is registered first and no selection is active', async () => {
-    const { agent } = virtualAgent('ms-first')
-    // Model-selection composes OUTER (registered first). With no active
-    // selection its listener passes the resolved config through, so the
-    // fallback switch must survive the composition.
-    installModelSelectionStub(ctx, noSelection())
+describe('composition with model-selection (0.3.0-rc.1: the host owns the step route)', () => {
+  // 0.3.0-rc.1 removed the `(ctx, selection)` shape this block was written
+  // against. `installModelSelection(agentCtx)` is now a notice-only
+  // `agent/pre-step` listener: the served route comes from the host's
+  // `AgentModel` over the `modelSelection` projection, and the dispatch-time
+  // switch contract says the plugin NEVER rewrites provider/model. The former
+  // "who wins the request waterfall" tests therefore have no subject; what
+  // remains worth pinning is that the host listener composes without disturbing
+  // the switch, and that a switch never rewrites the frozen route.
+  it('composes with the host model-selection listener and keeps the switch on the pin', async () => {
+    const { agent } = virtualAgent('ms-composed')
+    installModelSelectionStub(ctx)
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
     expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
@@ -405,9 +405,9 @@ describe('composition order with model-selection (T3 review ⚠️3)', () => {
     expect(switchEvents(agent)).toHaveLength(0)
   })
 
-  it('keeps the always-cap path intact under the same composition (model-selection first)', async () => {
-    const { agent } = virtualAgent('ms-first-cap')
-    installModelSelectionStub(ctx, noSelection())
+  it('keeps the always-cap path intact under the same composition', async () => {
+    const { agent } = virtualAgent('ms-composed-cap')
+    installModelSelectionStub(ctx)
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], alwaysModeRetryCap: 1 }))
 
     // The loop attributes the retry to the REQUEST provider — the virtual pair
@@ -415,86 +415,6 @@ describe('composition order with model-selection (T3 review ⚠️3)', () => {
     appendLlmRetry(agent, { turn: 1, step: 1, provider: FALLBACKS_PROVIDER, mode: 'always', retry: 1 })
     const config = await dispatchRequestProposal(ctx, agent, virtualSeed())
     expect(config).toEqual(virtualSeed())
-    expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
-    // Stop-write: the always-cap switch applies but no durable event is written.
-    expect(switchEvents(agent)).toHaveLength(0)
-  })
-
-  it('keeps fallback switching intact when model-selection is registered after the plugin', async () => {
-    const { agent } = virtualAgent('ms-last')
-    apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
-    installModelSelectionStub(ctx, noSelection())
-
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
-    const config = await dispatchRequestProposal(ctx, agent, virtualSeed())
-    expect(config).toEqual(virtualSeed())
-    expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
-    expect(switchEvents(agent)).toHaveLength(0)
-  })
-
-  it('re-applies the user selection over a fallback-switched step when model-selection composes outer (host-native degradation)', async () => {
-    const { agent } = virtualAgent('ms-active')
-    // Plan llm-router-runtime-depatch T2 (degradation): the marker
-    // coordination (spec §2.5 D-1) shipped with the local dsh-agent patch is
-    // removed. When the model-selection listener composes OUTER (registered
-    // first — the composition the old marker-handoff test modeled), its
-    // post-`next()` re-apply is the final say: the switched step routes to
-    // the user's selection, NOT the chain target. The switch decision is
-    // still applied (no durable event, issue #52) — the coordination loss is
-    // observable only in the served route, and the settings page documents it.
-    const selection: ModelSelectionRef = {
-      current: undefined,
-      assembled: { provider: 'sel', model: 'm' },
-    }
-    installModelSelectionStub(ctx, selection)
-    apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
-
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
-    expect(switchEvents(agent)).toHaveLength(0)
-    const config = await dispatchRequestProposal(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
-    expect(config).toEqual({ provider: 'sel', model: 'm' })
-  })
-
-  it('keeps the user selection on every request under an active outer selection (no per-step marker)', async () => {
-    const { agent } = virtualAgent('ms-restore')
-    const selection: ModelSelectionRef = {
-      current: undefined,
-      assembled: { provider: 'sel', model: 'm' },
-    }
-    installModelSelectionStub(ctx, selection)
-    apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
-
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
-    // Without the marker there is no per-step yield: every request under the
-    // active selection routes to the selection — the switched step AND the
-    // next one.
-    expect(await dispatchRequestProposal(ctx, agent, { provider: 'mock', model: 'gpt-4o' })).toEqual({
-      provider: 'sel',
-      model: 'm',
-    })
-    expect(await dispatchRequestProposal(ctx, agent, { provider: 'mock', model: 'gpt-4o' })).toEqual({
-      provider: 'sel',
-      model: 'm',
-    })
-    expect(switchEvents(agent)).toHaveLength(0)
-  })
-
-  it('an active selection keeps the request on the selection — the switch rides the pin instead', async () => {
-    const { agent } = virtualAgent('ms-plugin-outer')
-    // Post-dispatch-pinning the plugin never rewrites provider/model, so
-    // registration order no longer decides who wins: an active selection is
-    // the final say on the request route in BOTH orders. The switch is still
-    // pinned for the delegate — it just is not the route this step uses.
-    apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
-    const selection: ModelSelectionRef = {
-      current: undefined,
-      assembled: { provider: 'sel', model: 'm' },
-    }
-    installModelSelectionStub(ctx, selection)
-
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
-    const config = await dispatchRequestProposal(ctx, agent, virtualSeed())
-    expect(config).toEqual({ provider: 'sel', model: 'm' })
     expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -523,7 +443,11 @@ describe('model-selection notice on the virtual route (Task 4)', () => {
    * (`{ kind: 'enter', messages }`), so anything else in `decision.messages`
    * was appended by a listener.
    */
-  function dispatchPreStep(agent: Agent, step: number): Promise<PreStepDecision> {
+  function dispatchPreStep(
+    agent: Agent,
+    step: number,
+    modelSelection: { provider: string; model: string },
+  ): Promise<PreStepDecision> {
     const messages: UserMessage[] = [
       createUserMessage({ content: [{ type: 'text', text: 'continue' }], source: { kind: 'user' } }),
     ]
@@ -532,6 +456,9 @@ describe('model-selection notice on the virtual route (Task 4)', () => {
       messages,
       turn: 1,
       step,
+      // 0.3.0-rc.1: the step's frozen selection arrives with the event; the
+      // listener compares it to `session.requestHeader()?.config`.
+      modelSelection,
       signal: new AbortController().signal,
     }, () => Promise.resolve({ kind: 'enter', messages }))
   }
@@ -549,28 +476,28 @@ describe('model-selection notice on the virtual route (Task 4)', () => {
   }
 
   /** The default web-profile composition: the plugin registers at bundle load, model-selection after it. */
-  function compose(agentId: string, selection: ModelSelectionRef): Agent {
+  function compose(agentId: string): Agent {
     const { agent } = makeAgent(agentId, { provider: 'mock', model: 'gpt-4o' }, { origin: 'root' })
     apply(ctx, cfg({ rootChain: [OFFICIAL_FLASH] }))
-    installModelSelectionStub(ctx, selection)
+    installModelSelectionStub(ctx)
     return agent
   }
 
   it('records the virtual pair as the request route, so the selection can match it', async () => {
-    const agent = compose('t4-route', { current: virtualPair, assembled: virtualPair })
+    const agent = compose('t4-route')
 
     expect(await dispatchRequestProposal(ctx, agent, virtualPair)).toEqual(virtualPair)
     expect(agent.session.requestHeader()?.config).toMatchObject(virtualPair)
   })
 
   it('appends no notice while the selection keeps matching the logged route (the loop case)', async () => {
-    const agent = compose('t4-steady', { current: virtualPair, assembled: virtualPair })
+    const agent = compose('t4-steady')
     await dispatchRequestProposal(ctx, agent, virtualPair)
 
     // Two further admitted steps on an unchanged selection. Pre-fix each step
     // carried a fresh notice (the live measurement: 10 notices / 10 steps).
-    const second = await dispatchPreStep(agent, 2)
-    const third = await dispatchPreStep(agent, 3)
+    const second = await dispatchPreStep(agent, 2, virtualPair)
+    const third = await dispatchPreStep(agent, 3, virtualPair)
     expect(notices(second)).toEqual([])
     expect(notices(third)).toEqual([])
     // The decision is exactly the inbox batch — nothing was appended at all.
@@ -578,15 +505,12 @@ describe('model-selection notice on the virtual route (Task 4)', () => {
   })
 
   it('appends exactly one notice for a genuine selection change, then retires', async () => {
-    const selection: ModelSelectionRef = { current: virtualPair, assembled: virtualPair }
-    const agent = compose('t4-change', selection)
+    const agent = compose('t4-change')
     await dispatchRequestProposal(ctx, agent, virtualPair)
 
-    // The user picks a real model: the step's assembly snapshots it.
+    // The user picks a real model: the next step carries it as its selection.
     const flashed = { provider: 'deepseek-official', model: 'deepseek-flash' }
-    selection.current = flashed
-    selection.assembled = flashed
-    const changed = await dispatchPreStep(agent, 2)
+    const changed = await dispatchPreStep(agent, 2, flashed)
 
     const appended = notices(changed)
     expect(appended).toHaveLength(1)
@@ -605,6 +529,6 @@ describe('model-selection notice on the virtual route (Task 4)', () => {
     // only writes a concrete proposal over a concrete header).
     selectConcrete(agent, flashed)
     expect(await dispatchRequestProposal(ctx, agent, flashed)).toEqual(flashed)
-    expect(notices(await dispatchPreStep(agent, 3))).toEqual([])
+    expect(notices(await dispatchPreStep(agent, 3, flashed))).toEqual([])
   })
 })

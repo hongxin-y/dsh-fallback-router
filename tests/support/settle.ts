@@ -5,7 +5,7 @@
  * specs (behavior-identical hoist of the former per-file copies — qc1 S-007).
  */
 export function settle(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>()
-  setTimeout(resolve, 50)
-  return promise
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, 50)
+  })
 }

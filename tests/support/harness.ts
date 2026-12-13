@@ -23,6 +23,7 @@ import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type {
   LlmCallConfig, LlmFailure, ReasoningEffortId, ResolvedNormalRetryPolicy, ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { defaultFallbacksConfig, type FallbacksConfig } from '../../src/config.ts'
 import { FALLBACKS_CHAIN_MODEL, FALLBACKS_PROVIDER, clearForcedRoute, forcedRouteOf, pinForcedRoute } from '../../src/virtual-adapter.ts'
@@ -258,12 +259,18 @@ export function emitAssistantMessage(
   })
   ctx.emit('session/event', agent.session, {
     type: 'assistant/message',
-    seq: agent.session.seq,
+    // The log watermark is a `SessionLogOffset`; a committed event position is
+    // a branded `SessionSeq` (0.3.0 split the two brands).
+    seq: SessionSeq(agent.session.seq),
     time: Date.now(),
+    // 0.3.0 requires the surface placement on message-producing events.
+    surfaceOp: 'append',
     data: {
       turn: data.turn ?? 1,
       step: data.step ?? 1,
       message,
+      // 0.3.0 commits the assembled stream alongside the message.
+      stream: [],
       ...(data.interrupted === undefined ? {} : { interrupted: data.interrupted }),
     },
   })
@@ -279,6 +286,7 @@ export function dispatchRequestError(
     provider?: string
     failure?: LlmFailure
     retryPolicy?: ResolvedRetryPolicy
+    signal?: AbortSignal
   } = {},
 ): Promise<RequestErrorAction> {
   return ctx.waterfall('agent/request-error', {
@@ -291,7 +299,7 @@ export function dispatchRequestError(
     provider: overrides.provider ?? (agent.session.requestHeader()?.config.provider ?? 'mock'),
     failure: overrides.failure ?? { message: 'boom', code: 'AUTH' },
     retryPolicy: overrides.retryPolicy,
-    signal: new AbortController().signal,
+    signal: overrides.signal ?? new AbortController().signal,
   }, () => Promise.resolve(undefined))
 }
 
@@ -323,13 +331,13 @@ export async function dispatchRequestProposal(
   ctx: Context,
   agent: Agent,
   seed: LlmCallConfig,
-  overrides: { turn?: number; step?: number } = {},
+  overrides: { turn?: number; step?: number; signal?: AbortSignal } = {},
 ): Promise<LlmCallConfig> {
   const config = await ctx.waterfall('agent/request', {
     agent,
     turn: overrides.turn ?? 1,
     step: overrides.step ?? 1,
-    signal: new AbortController().signal,
+    signal: overrides.signal ?? new AbortController().signal,
   }, () => Promise.resolve(seed))
   const header = agent.session.requestHeader()
   if (header !== undefined) {

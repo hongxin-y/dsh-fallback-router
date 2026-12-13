@@ -81,11 +81,11 @@ import {
   type ProviderRetry,
 } from './models.ts'
 import { parseSelector, selectorKey, type Selector } from './selectors.ts'
-import { resolveRole } from './roles.ts'
+import { diagnosticOrigin, resolveRole } from './roles.ts'
 import { firstExactCandidate, resolveRoleAtDispatch } from './role-resolution.ts'
 import { detectAuthorizedRoute, type AuthorizedRouteSession } from './authorized-route.ts'
 import { firstAllowedCandidate, resolvedRoutes } from './route-allowlist.ts'
-import { effectivePolicy, readSessionPolicyEvent, type PolicySettings } from './subagent-policy.ts'
+import { effectivePolicy, type EffectivePolicy, type PolicyRoute } from './subagent-policy.ts'
 import { installSubagentSeam, subagentSeamOf, type SubagentSeam } from './subagents-seam.ts'
 import { installRolePersona } from './role-persona.ts'
 import { FallbackStateStore, type AgentFallbackState, type BlockedSwitchAttempt, type EffectiveChainHead, type PendingSwitch, type SwitchScope } from './state.ts'
@@ -138,6 +138,7 @@ import {
   pinForcedRoute,
   pinOnceForcedRoute,
   servedHeadFor,
+  type VirtualDispatch,
 } from './virtual-adapter.ts'
 
 /** The plugin row id mounted by the profile bundle patch. */
@@ -741,78 +742,31 @@ function isVirtualRoute(provider: string, model: string): boolean {
   return provider === FALLBACKS_PROVIDER || (namedFallbackId(provider) !== undefined && model === NAMED_FALLBACK_MODEL)
 }
 
-/**
- * Read the host `subagentModelSelection` settings snapshot as plain data (T1
- * ADR: the settings service is the policy read's second source). The service
- * is typed via the peer's type-only augmentation; its runtime presence is
- * host-composition-dependent, so absence reads as `undefined` —
- * {@link effectivePolicy} resolves that to `'disabled'` (plan Global
- * Constraints).
- */
-function readSubagentSettings(ctx: Context): PolicySettings | undefined {
-  const service = ctx.get('subagentModelSelection')
-  return service === undefined ? undefined : service.current()
-}
-
-/**
- * Outcome of the guarded per-agent policy settings read (qc fix wave W-002 +
- * S-hard). `ok` carries the snapshot to feed {@link effectivePolicy} —
- * `undefined` still means "policy off" (service absent, nothing retained);
- * `!ok` means the live read threw and no last-known snapshot exists for the
- * agent — the wiring resolves that to the same fail-closed skip as
- * `'unprovable'`, never a fail-open unconstrained selection.
- */
-type GuardedPolicySettings =
-  | { readonly ok: true; readonly settings: PolicySettings | undefined }
-  | { readonly ok: false }
-
-/**
- * Guarded per-agent read of the host `subagentModelSelection` settings
- * snapshot (qc fix wave W-002 + S-hard), wrapping {@link readSubagentSettings}:
- *
- * - the live read never propagates a throw into the request path — a throwing
- *   host `current()` warns (the plugin doctrine: any throw in the
- *   resolution/injection path warns and the request proceeds unchanged) and
- *   degrades like the inject path's own try/catch;
- * - the freshest successful read for the agent is retained in `lastKnown`, so
- *   a mid-session service disappearance (or a later throwing read) feeds the
- *   last proven snapshot to {@link effectivePolicy} instead of `undefined` —
- *   an enabled policy stays enabled (fail-closed), never silently reverting
- *   to the earlier unconstrained switching;
- * - agents never proven anything keep `undefined` (policy off) — the
- *   pre-policy selection unchanged.
- *
- * A throwing read with nothing retained resolves to `{ ok: false }`: the
- * callers treat it exactly like `'unprovable'` (warn + skip, host seed
- * stands). Pure bookkeeping — the map is the caller's per-agent state, this
- * helper stays stateless.
- */
-function readGuardedPolicySettings(
+/** Read the current host policy; a failed read must not reuse revoked routes. */
+function readGuardedPolicy(
   ctx: Context,
   agentId: string,
-  lastKnown: Map<string, PolicySettings>,
+  restrictedAgents: Set<string>,
   warn: (message: string, ...args: unknown[]) => void,
-): GuardedPolicySettings {
+): EffectivePolicy {
   try {
     const service = ctx.get('subagentModelSelection')
     if (service === undefined) {
-      // Service absent (never composed, or it disappeared mid-session): the
-      // last proven snapshot stands — absent-with-nothing stays `undefined`.
-      return { ok: true, settings: lastKnown.get(agentId) }
+      // A missing optional service is not proof that a previously active policy was disabled.
+      return restrictedAgents.has(agentId) ? { state: 'unprovable' } : { state: 'disabled' }
     }
-    const settings = service.current()
-    // Freshest successful read wins — including `enabled: false` (the
-    // operator's last known truth, still resolving to `'disabled'`).
-    lastKnown.set(agentId, settings)
-    return { ok: true, settings }
+    const policy = effectivePolicy(service.allowedRoutes())
+    if (policy.state === 'disabled') restrictedAgents.delete(agentId)
+    else restrictedAgents.add(agentId)
+    return policy
   } catch (error) {
+    restrictedAgents.add(agentId)
     warn(
       'llm-router: agent "%s" subagent model-selection settings read failed — %s',
       agentId,
       (error as Error)?.message ?? String(error),
     )
-    const known = lastKnown.get(agentId)
-    return known === undefined ? { ok: false } : { ok: true, settings: known }
+    return { state: 'unprovable' }
   }
 }
 
@@ -1083,7 +1037,8 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
   // reads the Loader's live config reference (or the settings-composed view —
   // same binding), and reconcile must read the LIVE composed snapshot (same
   // pattern as the settings bridge below).
-  const reconcileFallbacksAdapter = installFallbacksAdapter(ctx, () => source())
+  const dispatched = new WeakMap<AbortSignal, VirtualDispatch>()
+  const reconcileFallbacksAdapter = installFallbacksAdapter(ctx, () => source(), dispatched)
   // AC-4: warn-not-crash startup validation — the schema-resolved entry is
   // checked once (invalid ids / undeclared rule references / illegal
   // selectors / bad fallback enum); each violation warns and "does not take
@@ -1259,13 +1214,9 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
       bridge,
       seeds,
       () => {
-        // Same T1 reader the inject/switch paths use (no second policy source).
-        // get() is settings-page scoped: no live session, so the event read is
-        // "absent" and settings (or disabled) decide — identical to a session
-        // that has not yet recorded `subagent/model-selection-policy`.
         try {
           return {
-            policy: effectivePolicy({ ok: false, present: false }, readSubagentSettings(ctx)),
+            policy: effectivePolicy(ctx.get('subagentModelSelection')?.allowedRoutes()),
             head: latestByAt(chainHeadMap),
             blockedAttempt: latestByAt(blockedAttemptMap),
           }
@@ -1329,14 +1280,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
   // `dispatchInjected`) and re-baselined on settings change (a config edit
   // is not a wall-clock rotation).
   const slotWinners = new Map<string, { key: string; label: string }>()
-  // S-hard (qc fix wave): per-agent last-known `subagentModelSelection`
-  // snapshots — the freshest successful settings read per agent, retained so a
-  // mid-session service disappearance (or a later throwing read) keeps a
-  // proven-enabled policy constraining (fail-closed) instead of reverting to
-  // unconstrained pre-policy behavior. Grown only by the guarded policy read
-  // (`readGuardedPolicySettings`); cleaned on agent/disposed + plugin dispose
-  // (mirrors `dispatchInjected` / `slotWinners`). In-memory only.
-  const lastKnownPolicySettings = new Map<string, PolicySettings>()
+  const restrictedAgents = new Set<string>()
   // T3 blocked-attempt / T5 chain-head maps are constructed before the
   // gateway (so the snapshot can close over them). decide() writes the
   // blocked record below; the inject path writes the head.
@@ -1460,8 +1404,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     const filter = createCandidateFilter({ current, cooldown, failed, minContextWindow, contextWindowOf })
     const surviving = selectCandidates(all, wildcard, filter, modelExists)
     // T3 (plan dsh-012-subagent-routing): allowlist-constrained failure
-    // switching. The subagent host policy — read PER DECISION through the T1
-    // reader (same ADR path as the inject site) — intersects the RESOLVED
+    // switching. The live subagent host policy intersects the RESOLVED
     // survivors with the effective allowlist in candidate order (spec D1);
     // the existing cooldown / step-failed / same-as-current / missing-id
     // filters above already ran. Root-origin walks are untouched (pre-policy).
@@ -1471,16 +1414,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
       target = { provider: first.provider, model: first.model }
     }
     if (agent.session?.header?.origin === 'subagent' && target !== undefined) {
-      // W-002 + S-hard (qc fix wave): the read is guarded (a throwing host
-      // `current()` warns instead of escaping the listener) and carries the
-      // last-known snapshot, so a mid-session service disappearance keeps a
-      // proven-enabled policy constraining instead of failing open. A read
-      // that threw with nothing retained resolves to the SAME fail-closed
-      // skip as `'unprovable'` (warn + no switch, host seed stands).
-      const settingsRead = readGuardedPolicySettings(ctx, agent.id, lastKnownPolicySettings, logger.warn)
-      const policy = settingsRead.ok
-        ? effectivePolicy(readSessionPolicyEvent(agent.session.snapshotEvents()), settingsRead.settings)
-        : { state: 'unprovable' as const }
+      const policy = readGuardedPolicy(ctx, agent.id, restrictedAgents, logger.warn)
       if (policy.state === 'unprovable') {
         // Fail-closed (spec D1): no plugin-originated switch the plugin cannot
         // prove is on the allowlist — stay on the current route (host seed
@@ -1666,22 +1600,45 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
   // profile's pi-ai `retryPolicy` is normally `maxRetries: 0` so it never
   // swallows a failure first).
   const retryWindows = new Map<string, number[]>()
-  ctx.on('agent/request-error', async ({ provider, failure, signal }, next) => {
+  function dispatchFor(agent: Agent, provider: string, signal: AbortSignal | undefined): VirtualDispatch | undefined {
+    const attempt = signal === undefined ? undefined : dispatched.get(signal)
+    return attempt?.provider === provider && attempt.sessionId === agent.session.id ? attempt : undefined
+  }
+
+  function matchesRequestFailure(
+    config: FallbacksConfig,
+    provider: string,
+    failure: FailureLike,
+    attempt: VirtualDispatch | undefined,
+  ): boolean {
+    if (failure == null) return false
+    const namedId = namedFallbackId(provider)
+    const profile = namedId === undefined ? undefined : config.models?.find(model => model.id === namedId)
+    if (profile !== undefined) return matchesRules(profile.rules, failure)
+    const route = attempt?.route
+    const routeProfile = route === undefined ? undefined : profileForRoute(config, route.provider, route.model)
+    if (routeProfile !== undefined) return matchesRules(routeProfile.rules, failure)
+    return failureMatches(config, route?.provider ?? provider, failure)
+  }
+
+  ctx.on('agent/request-error', async ({ agent, step, provider, failure, signal }, next) => {
     const config = source()
-    if (!isFallbackActive(config) || !failureMatches(config, provider, failure)) return next()
-    const policy = retryFor(config, provider)
+    const dispatch = dispatchFor(agent, provider, signal)
+    if (!isFallbackActive(config) || !matchesRequestFailure(config, provider, failure, dispatch)) return next()
+    const retryProvider = dispatch?.route.provider ?? provider
+    const policy = retryFor(config, retryProvider)
     if (policy === undefined) return next()
     if (signal?.aborted === true) return next()
     const now = Date.now()
-    const window = retryWindows.get(provider) ?? []
+    const window = retryWindows.get(retryProvider) ?? []
     pruneFailures(window, now, policy.windowMs)
-    retryWindows.set(provider, window)
+    retryWindows.set(retryProvider, window)
     window.push(now)
     const attempt = window.length
     if (attempt > policy.maxRetries) {
       logger.warn(
         'llm-router: retry budget for %s is spent (%d failures in %dms) — falling back',
-        provider,
+        retryProvider,
         attempt,
         policy.windowMs,
       )
@@ -1690,18 +1647,19 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     const delay = retryDelay(policy, attempt)
     logger.info(
       'llm-router: retrying %s (%d/%d) in %dms after %s',
-      provider,
+      retryProvider,
       attempt,
       policy.maxRetries,
       delay,
       failure.code ?? 'unknown failure',
     )
     if (!await waitFor(delay, signal)) return next()
+    if (dispatch !== undefined) dispatch.retryStep = step
     return { kind: 'retry' }
   })
 
   ctx.on('agent/request-error', async (
-    { agent, turn, step, provider, failure },
+    { agent, turn, step, provider, failure, signal },
     next,
   ) => {
     const config = source()
@@ -1710,8 +1668,9 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     // (ADR-2). Only failures the authored rules claim enter the decision path:
     // a profile's `rules` (codes + regex + structural markers) when the config
     // is profile-authored, the classic `triggerCodes` otherwise.
-    if (!isFallbackActive(config) || !failureMatches(config, provider, failure)) return next()
-    const current = currentModel(agent, provider, config, new Date())
+    const dispatch = dispatchFor(agent, provider, signal)
+    if (signal?.aborted || !isFallbackActive(config) || !matchesRequestFailure(config, provider, failure, dispatch)) return next()
+    const current = dispatch?.route ?? currentModel(agent, provider, config, new Date())
     if (!current.model) return next()
     // F-005: the decision path is defensive — an unexpected throw (e.g. a
     // future refactor) must not replace the original failure semantics
@@ -1740,7 +1699,11 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     }
   })
 
-  ctx.on('agent/request', async ({ agent, turn, step }, next) => {
+  ctx.on('agent/request', async ({ agent, turn, step, signal }, next) => {
+    // The host reuses a turn's signal across steps. Keep only a retry armed
+    // for this step and consume it at the next matching adapter dispatch.
+    const previous = dispatched.get(signal)
+    if (previous?.retryStep !== step || previous.sessionId !== agent.session.id) dispatched.delete(signal)
     // Start of one request: expire a one-shot pin (role injection) left by an
     // earlier request of this session, so the injection seeds exactly one call.
     beginRequest(agent.session?.id)
@@ -1833,8 +1796,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     // agent/disposed + plugin dispose below). Evaluated ONLY in this branch —
     // a failure-path pending switch always wins above.
     //
-    // T2 policy gates (spec D1 — D2), read per dispatch through the T1 pure
-    // reader (session event — settings snapshot): `'unprovable'` (policy on
+    // T2 policy gates (spec D1 — D2), read from live settings: `'unprovable'` (policy on
     // but unreadable) — skip inject, host seed stands (fail-closed warn). An
     // explicit authorized route detected on the child's durable state — the
     // authorized route IS the chain head (label `authorized`) — inject
@@ -1855,15 +1817,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     if (isFallbackActive(config) && hasChains && agent.session?.header?.origin === 'subagent' && !dispatchInjected.has(agent.id)) {
       dispatchInjected.add(agent.id)
       try {
-        // W-002 + S-hard (qc fix wave): the same guarded, last-known-backed
-        // read as the decision path — a throwing host `current()` warns and
-        // degrades to the `'unprovable'` skip (what the wrapping try/catch
-        // already did), while a retained snapshot keeps a proven-enabled
-        // policy constraining after the service disappears.
-        const settingsRead = readGuardedPolicySettings(ctx, agent.id, lastKnownPolicySettings, logger.warn)
-        const policy = settingsRead.ok
-          ? effectivePolicy(readSessionPolicyEvent(agent.session.snapshotEvents()), settingsRead.settings)
-          : { state: 'unprovable' as const }
+        const policy = readGuardedPolicy(ctx, agent.id, restrictedAgents, logger.warn)
         if (policy.state === 'unprovable') {
           // Fail-closed: no plugin-originated route the plugin cannot prove is
           // allowed — skip inject, host seed stands (spec D1).
@@ -2053,7 +2007,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     // documented "exactly one notice row per child session". The marker is
     // bounded (`NOTICE_EMITTED_LIMIT`) and cleared by the plugin dispose effect
     // below.
-    lastKnownPolicySettings.delete(agent.id)
+    restrictedAgents.delete(agent.id)
   })
 
   // P3 (plan fallbacks-half-open-recovery): plugin-scope success observation —
@@ -2200,7 +2154,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     subagentSeam.records.clear()
     subagentSeam.noticeEmitted.clear()
     subagentSeam.dispose()
-    lastKnownPolicySettings.clear()
+    restrictedAgents.clear()
     retryWindows.clear()
     liveAgents.clear()
   }, 'llm-router: clear per-agent state')
@@ -2234,7 +2188,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
         states.syncRecovery(state, Date.now(), recovery)
       }
       return {
-        origin: agent.session.header?.origin ?? 'root',
+        origin: diagnosticOrigin(agent.session.header?.origin),
         role,
         ...resolveChainForDiagnostic(config.roles.list, config.rootChain, role, logger.warn),
         // P7: current slot winner + label — the 分时 side of the status

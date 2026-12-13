@@ -77,6 +77,31 @@ interface ChildFixture {
 
 let ctx: Context
 
+/**
+ * Mount the real prompt registry on `ctx`.
+ *
+ * DSH 0.3.0-rc.1's `SystemPrompt` injects `sessionProjections`, and its async
+ * `[Service.init]` awaits one registration before the service becomes visible —
+ * so a composition without that seam leaves `ctx.systemPrompt` undefined. The
+ * persona suite has no projection subject of its own (the registry's own spec
+ * owns that fold), so it mounts the documented registration contract as a
+ * double and keeps the real prompt registry under test.
+ */
+async function mountSystemPrompt(options: { personaPrefix?: string } = {}): Promise<void> {
+  if (ctx.get('sessionProjections') === undefined) {
+    ctx.provide('sessionProjections', {
+      async register() {
+        return {
+          stateOf: () => null,
+          readerFor: () => () => null,
+          async dispose() {},
+        }
+      },
+    } as never)
+  }
+  await ctx.plugin(SystemPrompt, options)
+}
+
 /** The ROOT-shared record map the seam writes at dispatch and this listener reads. */
 function recordMap(...children: ChildFixture[]): Map<string, SubagentSeamRecord> {
   return new Map(children.map((child) => [child.id, child.record]))
@@ -157,11 +182,13 @@ describe('role persona — the agent/created listener', () => {
     expect(debug).not.toHaveBeenCalled()
   })
 
-  it('treats the same-name scoped duplicate as already delivered (logged skip, no verdict)', async () => {
+  it('no longer special-cases the retired duplicate message: any refusal is a contained verdict', async () => {
     ctx = new Context()
-    // This child's scope already carries a `deployment:persona-prefix`
-    // section — whoever put it there: the registry's exact scoped duplicate is
-    // the signal.
+    // 0.3.0-rc.1's `SystemPrompt.section()` layers same-name registrations
+    // instead of throwing (`lib/index.js: section()`), so that message can only
+    // come from a composition that is NOT this registry. Treating it as "already
+    // delivered" would invent a persona that was never registered, so it is now
+    // just another contained failure — the listener never returns early on text.
     const delivered = child('child-delivered', 'coder', new Error(DUPLICATE_MESSAGE))
     ctx.provide('agents', { list: () => [] })
     const records = recordMap(delivered)
@@ -171,13 +198,9 @@ describe('role persona — the agent/created listener', () => {
     await created(delivered.agent)
 
     expect(delivered.sections).toEqual([])
-    // Observable, not silent: exactly ONE line, naming the child it is about.
-    // It must NOT attribute the existing section to a source — the registry
-    // cannot say who registered it, so that would report more than is known.
     expect(debug).toHaveBeenCalledTimes(1)
     expect(debug.mock.calls[0][0]).toContain('child-delivered')
-    expect(debug.mock.calls[0][0]).not.toContain('descriptor')
-    expect(records.get('child-delivered')?.personaNotApplied).toBeUndefined()
+    expect(records.get('child-delivered')?.personaNotApplied).toBe(true)
   })
 
   it('does not absorb an unrelated registration failure that carries the duplicate phrase', async () => {
@@ -273,7 +296,7 @@ describe('role persona — the agent/created listener', () => {
 describe('role persona — real cordis + real dsh-system-prompt', () => {
   /** Mount the real registry on `ctx`, resolve the child scope, and return both. */
   async function realChild(id: string, role: string): Promise<{ agent: Agent; scopeKey: object }> {
-    await ctx.plugin(SystemPrompt, { personaPrefix: DEPLOYMENT_PERSONA })
+    await mountSystemPrompt({ personaPrefix: DEPLOYMENT_PERSONA })
     const scopeKey = {}
     const agent = { id, ctx: createScope(ctx, scopeKey).ctx } as unknown as Agent
     return { agent, scopeKey }
@@ -317,7 +340,7 @@ describe('role persona — real cordis + real dsh-system-prompt', () => {
     expect(renderPrompt(assembly)).not.toContain(DEPLOYMENT_PERSONA)
   })
 
-  it('treats the registry’s exact scoped duplicate as already delivered (real registry)', async () => {
+  it('stacks ON TOP of a persisted descriptor section: the live dispatched persona wins (real registry, 0.3.0 layering)', async () => {
     ctx = new Context()
     const { agent, scopeKey } = await realChild('child-descriptor', 'coder')
     // The persisted descriptor channel already put this section on the child's OWN
@@ -336,17 +359,23 @@ describe('role persona — real cordis + real dsh-system-prompt', () => {
     await ctx.serial('agent/created', { agent, source: 'startup' })
 
     expect(records.get('child-descriptor')?.personaNotApplied).toBeUndefined()
-    // Exactly ONE section of that name, and it is the descriptor's: the skip is a
-    // decision, not a double registration.
+    // 0.3.0-rc.1 layers same-name sections — "the nearest scope wins, then the
+    // LATEST registration within that scope" — and `section()` no longer throws
+    // for a duplicate. The live role persona therefore SHADOWS the persisted
+    // descriptor one (a settings edit must reach a resumed child), and the
+    // descriptor's text is NOT what the child's prompt carries.
     const assembly = await ctx.systemPrompt.assemble({ scope: scopeKey })
     expect(assembly.sections.filter((section) => section.name === PERSONA_PREFIX_SECTION).map((section) => section.text))
-      .toEqual(['Descriptor persona'])
-    expect(renderPrompt(assembly)).not.toContain('Coder persona')
+      .toEqual(['Coder persona'])
+    expect(renderPrompt(assembly)).toContain('Coder persona')
+    expect(renderPrompt(assembly)).not.toContain('Descriptor persona')
+    // No verdict and no skip line: this registration is a normal success.
+    expect(debug).not.toHaveBeenCalled()
   })
 
   it('a GENUINE registration failure still reports the persona as not applied', async () => {
     ctx = new Context()
-    await ctx.plugin(SystemPrompt, { personaPrefix: DEPLOYMENT_PERSONA })
+    await mountSystemPrompt({ personaPrefix: DEPLOYMENT_PERSONA })
     const scopeKey = {}
     // The REAL registry seen from the child scope, except that the persona
     // placement resolves to a non-finite order — the registry's own
@@ -506,7 +535,7 @@ describe('role persona — real cordis + real dsh-system-prompt', () => {
   it('delivers the dispatched role persona through the real apply() composition, live across a settings edit', async () => {
     ctx = new Context()
     ctx.plugin(MemorySettings)
-    await ctx.plugin(SystemPrompt, { personaPrefix: DEPLOYMENT_PERSONA })
+    await mountSystemPrompt({ personaPrefix: DEPLOYMENT_PERSONA })
     // The children this composition creates, in dispatch order. The fake
     // `subagents` runtime behaves like `manager.startLocal`: the seam's
     // caller-reserved id IS the child id, and the created child's serial

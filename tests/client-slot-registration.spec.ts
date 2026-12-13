@@ -41,6 +41,7 @@ beforeEach(() => {
   // provide the dotted services (empty faces — this spec never reads
   // namespaces) so the declared injects resolve like production.
   ctx.provide('remote.llm', {})
+  ctx.provide('remote.models', {})
   ctx.provide('remote.settings', {})
   ctx.provide('remote.session', {})
   ctx.provide('remote', { $on: () => () => {} })
@@ -54,11 +55,11 @@ describe('client slot registration', () => {
   it('declares the dotted remote namespace injects (rc.1 contract)', () => {
     // Regression pin (upstream apply.client.spec.ts asserts the array
     // literally): each client Remote namespace is a child-fiber service
-    // named `remote.<ns>`; without the dotted names the fiber walk throws
-    // `cannot get property "remote.llm" without inject` at card load.
+    // named `remote.<ns>`; without the dotted names the fiber walk cannot
+    // resolve the client’s declared Remote dependencies.
     expect(inject).toEqual([
       'slots', 'locale', 'connection', 'remote', 'uiConversation',
-      'remote.llm', 'remote.settings', 'remote.session',
+      'remote.llm', 'remote.models', 'remote.settings', 'remote.session',
     ])
   })
 

@@ -641,14 +641,16 @@ describe('role notice — behavioural (public call path)', () => {
     const bare = admittedMessages(await drivePreStep(ctx, childAgent('child-nopersona'), [claimed], 1))
     expect(textOf(bare[1]!)).toBe('[role: reviewer]')
 
-    // (4) The other silent arm: the registry's exact same-name scoped duplicate
-    // is the descriptor channel having delivered the persona already — delivered,
-    // just not by this plugin, so the row must not claim a skip.
+    // (4) 0.3.0-rc.1 retired the duplicate-throw arm: `SystemPrompt.section()`
+    // layers same-name registrations instead of refusing them (the latest one in
+    // a scope wins), so the old message can only come from a composition that is
+    // not this registry. It is therefore an ordinary refusal now — the row DOES
+    // claim the skip, because nothing proved the persona landed.
     await start(activationSpec('child-descriptor', assignment('scout')))
     await created(ctx, childWithPrompt(ctx, 'child-descriptor', new Error(DUPLICATE_MESSAGE)))
-    expect(seam.records.get('child-descriptor')?.personaNotApplied).toBeUndefined()
+    expect(seam.records.get('child-descriptor')?.personaNotApplied).toBe(true)
     const descriptor = admittedMessages(await drivePreStep(ctx, childAgent('child-descriptor'), [claimed], 1))
-    expect(textOf(descriptor[1]!)).toBe('[role: scout]')
+    expect(textOf(descriptor[1]!)).toBe('[role: scout] (persona not applied)')
   })
 
   it('keeps a declared-persona skip reported when a later resume recomputes it (case h + sticky verdict)', async () => {

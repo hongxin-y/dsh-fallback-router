@@ -7,7 +7,7 @@
  * rootChain/role/rule row editors' pure round-trips, and the controller's
  * load/save/reset lifecycle over the plugin gateway channel — a fake
  * `connection.rpc` for `/api/fallbacks/get|set|reset` plus `api` mocks for
- * describe (writable + namespace directory) / llm catalog / session history.
+ * describe (writable + namespace directory) / models catalog / session history.
  * The `settings-conflict` branch is gone (KD-G3): set/reset failures surface
  * the message in the error banner state, and a get failure is the
  * channel-unreachable `present: false` skeleton (KD-G5), never a page error.
@@ -115,7 +115,7 @@ function withoutRoleAutoMatch(config: FallbacksConfig): FallbacksConfig {
   return copy as FallbacksConfig
 }
 
-/** The settings + llm + session Remote-namespace faces the store reads, as spies (0.1.2 `ctx.remote` face). */
+/** The settings + llm + models + session Remote-namespace faces the store reads, as spies. */
 function makeApi() {
   return {
     settings: {
@@ -124,8 +124,10 @@ function makeApi() {
     llm: {
       listConfigurableProviders: vi.fn(),
     },
+    models: {
+      catalog: vi.fn(),
+    },
     session: {
-      modelCatalog: vi.fn(),
       follow: vi.fn(),
     },
   }
@@ -153,7 +155,7 @@ function followThrow(error: Error): AsyncIterable<SessionFollowFrame> {
 /**
  * A `remote` service double for the client apply wiring: provides the rc.1
  * dotted namespace services (`remote.settings` / `remote.llm` /
- * `remote.session` — upstream `remoteServiceKey`) so the declared injects
+ * `remote.models` / `remote.session` — upstream `remoteServiceKey`) so the declared injects
  * resolve through the same fiber walk production uses, and provides the
  * assembly face (`remote`) whose namespace getters forward to the dotted
  * services (mirror of the traceable proxy: `ctx.remote.llm` →
@@ -166,11 +168,12 @@ function followThrow(error: Error): AsyncIterable<SessionFollowFrame> {
  * the Set plus the single-listener emit guard make any double subscription
  * fail loudly.
  */
-function makeRemote(ctx: Context, namespaces: { settings?: unknown; llm?: unknown; session?: unknown } = {}) {
+function makeRemote(ctx: Context, namespaces: { settings?: unknown; llm?: unknown; models?: unknown; session?: unknown } = {}) {
   // rc.1 dotted-namespace contract: each client Remote namespace is a
   // child-fiber service named `remote.<ns>`; provide them as separate
   // dotted services so the fiber walk resolves them exactly like production.
-  for (const [ns, value] of Object.entries(namespaces)) {
+  const allNamespaces = { settings: {}, llm: {}, models: {}, session: {}, ...namespaces }
+  for (const [ns, value] of Object.entries(allNamespaces)) {
     ctx.provide(`remote.${ns}`, value)
   }
   const listeners = new Map<string, Set<(...args: unknown[]) => void>>()
@@ -192,6 +195,7 @@ function makeRemote(ctx: Context, namespaces: { settings?: unknown; llm?: unknow
     $on,
     get settings() { return ctx.get('remote.settings') },
     get llm() { return ctx.get('remote.llm') },
+    get models() { return ctx.get('remote.models') },
     get session() { return ctx.get('remote.session') },
   }
   ctx.provide('remote', remote)
@@ -1522,7 +1526,7 @@ describe('FallbacksSettingsController', () => {
   it('loads the provider directory and model groups into the catalog snapshot (D-4)', async () => {
     const api = makeApi()
     api.llm.listConfigurableProviders.mockResolvedValue(ok(catalogFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     await controller.loadCatalog()
     const state = controller.store.getSnapshot()
@@ -1534,13 +1538,13 @@ describe('FallbacksSettingsController', () => {
     // The catalog read never touches the settings side of the store.
     expect(state.status).toBe('idle')
     expect(api.llm.listConfigurableProviders).toHaveBeenCalledWith()
-    expect(api.session.modelCatalog).toHaveBeenCalledWith()
+    expect(api.models.catalog).toHaveBeenCalledWith()
   })
 
   it('keeps sound groups usable and reports per-provider failures as a diagnostic (D-4)', async () => {
     const api = makeApi()
     api.llm.listConfigurableProviders.mockResolvedValue(ok(catalogFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({
+    api.models.catalog.mockResolvedValue(ok({
       groups: catalogFixture().groups,
       failures: [{ id: 'anthropic', name: 'Anthropic', message: 'lookup refused' }],
     }))
@@ -1569,7 +1573,7 @@ describe('FallbacksSettingsController', () => {
   it('accepts an empty catalog as ready (empty-state guidance, not an error)', async () => {
     const api = makeApi()
     api.llm.listConfigurableProviders.mockResolvedValue(ok([]))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: [], failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: [], failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     await controller.loadCatalog()
     const state = controller.store.getSnapshot()
@@ -1583,7 +1587,7 @@ describe('FallbacksSettingsController', () => {
     const api = makeApi()
     api.llm.listConfigurableProviders.mockResolvedValue(ok(catalogFixture().providers))
     const gate = Promise.withResolvers<unknown>()
-    api.session.modelCatalog.mockReturnValue(gate.promise)
+    api.models.catalog.mockReturnValue(gate.promise)
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     const first = controller.loadCatalog()
     controller.dispose()
@@ -1598,7 +1602,7 @@ describe('FallbacksSettingsController', () => {
   it('refreshCatalogIfLoaded skips an idle catalog and refreshes an opened one', async () => {
     const api = makeApi()
     api.llm.listConfigurableProviders.mockResolvedValue(ok(catalogFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     // Idle → no refetch.
     refreshCatalogIfLoaded(controller)
@@ -1735,7 +1739,7 @@ describe('configuredProviders derivation (Models-page `configured` join)', () =>
       ],
     }))
     api.llm.listConfigurableProviders.mockResolvedValue(ok(configuredFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: [], failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: [], failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     await controller.load()
     // Namespaces landed first; without the catalog the join stays empty.
@@ -1754,7 +1758,7 @@ describe('configuredProviders derivation (Models-page `configured` join)', () =>
       namespaces: [providerNs('llm-deepseek', {})],
     }))
     api.llm.listConfigurableProviders.mockResolvedValue(ok(configuredFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: [], failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: [], failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     await controller.loadCatalog()
     expect(controller.store.getSnapshot().configuredProviders).toEqual([])
@@ -1774,7 +1778,7 @@ describe('configuredProviders derivation (Models-page `configured` join)', () =>
       namespaces: [providerNs('llm-deepseek', {})],
     }))
     api.llm.listConfigurableProviders.mockResolvedValue(ok(configuredFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: [], failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: [], failures: [] }))
     const controller = new FallbacksSettingsController(api, makeRpc().rpc)
     await controller.load()
     await controller.loadCatalog()
@@ -1789,7 +1793,7 @@ describe('configuredProviders derivation (Models-page `configured` join)', () =>
     const api = makeApi()
     api.settings.describe.mockResolvedValue(ok({ writable: true, hasDocument: false, namespaces: [] }))
     api.llm.listConfigurableProviders.mockResolvedValue(ok(catalogFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
     const controller = new FallbacksSettingsController(
       api,
       makeRpc({ ...defaultFallbacksConfig, rootChain: ['other/gpt-4o'] }).rpc,
@@ -1816,7 +1820,7 @@ describe('configuredProviders derivation (Models-page `configured` join)', () =>
       namespaces: [providerNs('llm-providers', { providers: { openai: { apiKeyEnv: 'OPENAI_API_KEY' }, anthropic: {} } })],
     }))
     api.llm.listConfigurableProviders.mockResolvedValue(ok(configuredFixture().providers))
-    api.session.modelCatalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
+    api.models.catalog.mockResolvedValue(ok({ groups: catalogFixture().groups, failures: [] }))
     const controller = new FallbacksSettingsController(
       api,
       makeRpc({ ...defaultFallbacksConfig, rootChain: ['google/gemini-2.0-flash'] }).rpc,
@@ -2138,7 +2142,8 @@ function sessionsDouble(viewed: () => string | undefined): {
     makeRemote(ctx, {
       settings: { describe },
       llm: { listConfigurableProviders: providers },
-      session: { modelCatalog: models, follow: history },
+      models: { catalog: models },
+      session: { follow: history },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {
@@ -2196,7 +2201,7 @@ function sessionsDouble(viewed: () => string | undefined): {
     const { emit } = makeRemote(ctx, {
       settings: { describe },
       llm: { listConfigurableProviders: providers },
-      session: { modelCatalog: models },
+      models: { catalog: models },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {
@@ -2217,9 +2222,8 @@ function sessionsDouble(viewed: () => string | undefined): {
     models.mockResolvedValue(ok({ groups: [], failures: [] }))
     await controller!.loadCatalog()
     expect(providers).toHaveBeenCalledTimes(1)
-    // Pins the 0.1.2 catalog home: the model catalog loads through
-    // `session.modelCatalog` — re-homing it on `llm` in the double turns
-    // this red instead of silently re-greening (review IMPORTANT-1).
+    // Pins the 0.3.0-rc.1 catalog home: model discovery loads through
+    // `models.catalog`, independently of the configurable-provider directory.
     expect(models).toHaveBeenCalledTimes(1)
 
     // A pushed llm/adapters-updated refetches the catalog and leaves the
@@ -2249,7 +2253,8 @@ function sessionsDouble(viewed: () => string | undefined): {
     makeRemote(ctx, {
       settings: { describe: vi.fn() },
       llm: { listConfigurableProviders: vi.fn() },
-      session: { modelCatalog: vi.fn(), follow: history },
+      models: { catalog: vi.fn() },
+      session: { follow: history },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {
@@ -2299,12 +2304,13 @@ function sessionsDouble(viewed: () => string | undefined): {
     ctx.provide('connection', {
       rpc: makeRpc().rpc,
     })
-    // Remote service double: describe + llm providers + session catalog/follow ride it
-    // (0.1.2 remote face).
+    // Remote service double: describe, llm providers, models catalog, and
+    // session follow ride their respective Remote namespaces.
     const { emit } = makeRemote(ctx, {
       settings: { describe },
       llm: { listConfigurableProviders: providers },
-      session: { modelCatalog: models, follow: history },
+      models: { catalog: models },
+      session: { follow: history },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {
@@ -2354,7 +2360,8 @@ function sessionsDouble(viewed: () => string | undefined): {
     const { emit } = makeRemote(ctx, {
       settings: { describe },
       llm: { listConfigurableProviders: vi.fn() },
-      session: { modelCatalog: vi.fn(), follow: history },
+      models: { catalog: vi.fn() },
+      session: { follow: history },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {
@@ -2397,7 +2404,8 @@ function sessionsDouble(viewed: () => string | undefined): {
     makeRemote(ctx, {
       settings: { describe },
       llm: { listConfigurableProviders: providers },
-      session: { modelCatalog: models, follow: history },
+      models: { catalog: models },
+      session: { follow: history },
     })
     let controller: FallbacksSettingsController | undefined
     ctx.provide('slots', {

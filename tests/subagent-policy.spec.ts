@@ -1,81 +1,46 @@
 /**
- * Subagent policy reader tests (plan dsh-012-subagent-routing T1; spec D1).
+ * Subagent policy resolution tests (plan dsh-012-subagent-routing T1; spec D1).
  *
- * The reader is a pure, host-free module: plain event descriptors and a plain
- * settings snapshot in, an EffectivePolicy out. It never throws — a policy
- * that is present but unreadable resolves to `'unprovable'` (fail-closed) so
- * no plugin-originated route can be emitted without proof it is allowed.
- * The session event wins over settings (ADR read order).
+ * DSH 0.3.0-rc.1 made the policy a live settings read
+ * (`subagentModelSelection.allowedRoutes()`): session policy events are ignored
+ * and the host validates/detaches the routes itself. The pure module therefore
+ * only classifies the live answer — absent means disabled, an empty list means
+ * the host enabled the setting but proved no route (unprovable), otherwise the
+ * list is the allowlist.
  */
 
 import { describe, expect, it } from 'vitest'
-import { effectivePolicy, readSessionPolicyEvent } from '../src/subagent-policy.ts'
-import type { EffectivePolicy, SessionPolicyEventRead } from '../src/subagent-policy.ts'
+import { effectivePolicy } from '../src/subagent-policy.ts'
 
 const routeA = { provider: 'deepseek', model: 'deepseek-chat' }
 const routeB = { provider: 'openai', model: 'gpt-5.2' }
 
-describe('readSessionPolicyEvent + effectivePolicy', () => {
-  it('event present + valid payload → enabled with a detached list; the event wins over settings', () => {
-    const payload = { allowedModels: [{ ...routeA }] }
-    const read = readSessionPolicyEvent([{ type: 'subagent/model-selection-policy', data: payload }])
-    expect(read).toEqual({ ok: true, allowedModels: [routeA] })
-    // Detached: the result never aliases the session payload's route objects.
-    if (read.ok) expect(read.allowedModels[0]).not.toBe(payload.allowedModels[0])
-
-    const policy = effectivePolicy(read, { enabled: true, allowedModels: [routeB] })
-    expect(policy).toEqual({ state: 'enabled', allowedModels: [routeA] })
-    if (policy.state === 'enabled') expect(policy.allowedModels[0]).not.toBe(payload.allowedModels[0])
+describe('effectivePolicy', () => {
+  it('undefined (settings service absent or setting off) → disabled', () => {
+    expect(effectivePolicy(undefined)).toEqual({ state: 'disabled' })
   })
 
-  it('event absent + settings enabled:true + valid list → enabled', () => {
-    const read = readSessionPolicyEvent([])
-    expect(read).toEqual({ ok: false, present: false })
-    const policy = effectivePolicy(read, { enabled: true, allowedModels: [routeA, routeB] })
+  it('a host-validated route list → enabled with exactly that list', () => {
+    const policy = effectivePolicy([routeA, routeB])
     expect(policy).toEqual({ state: 'enabled', allowedModels: [routeA, routeB] })
+    // Plain data in, plain data out: the result is a fresh object shape the
+    // plugin can carry across the dispatch boundary.
+    if (policy.state === 'enabled') expect(typeof policy.allowedModels[0]?.provider).toBe('string')
   })
 
-  it('event absent + settings absent or enabled:false → disabled', () => {
-    const read = readSessionPolicyEvent([{ type: 'unrelated/event', data: { allowedModels: [routeA] } }])
-    expect(read).toEqual({ ok: false, present: false })
-    expect(effectivePolicy(read, undefined)).toEqual({ state: 'disabled' })
-    expect(effectivePolicy(read, { enabled: false, allowedModels: [routeA] })).toEqual({ state: 'disabled' })
+  it('an empty list (setting on, nothing proven) → unprovable, fail-closed', () => {
+    expect(effectivePolicy([])).toEqual({ state: 'unprovable' })
   })
 
-  it('event present + malformed payload (non-array / non-string ids / empty list) → unprovable, no throw', () => {
-    const malformedPayloads: unknown[] = [
+  it('never throws for the host-provided shapes', () => {
+    const inputs: Array<readonly { provider: string; model: string }[] | undefined> = [
       undefined,
-      'allowedModels',
-      { allowedModels: 'nope' },
-      { allowedModels: [{ provider: 42, model: 'deepseek-chat' }] },
-      { allowedModels: [{ provider: 'deepseek' }] },
-      { allowedModels: [{ provider: '', model: 'deepseek-chat' }] },
-      { allowedModels: [] },
-    ]
-    for (const data of malformedPayloads) {
-      let read: SessionPolicyEventRead | undefined
-      expect(() => { read = readSessionPolicyEvent([{ type: 'subagent/model-selection-policy', data }]) }).not.toThrow()
-      expect(read).toEqual({ ok: false, present: true })
-      // Fail-closed even when settings alone would prove an allowlist.
-      expect(effectivePolicy(read!, { enabled: true, allowedModels: [routeA] })).toEqual({ state: 'unprovable' })
-    }
-  })
-
-  it('settings enabled:true + malformed list → unprovable, no throw', () => {
-    const read = readSessionPolicyEvent([])
-    const malformedSettings: unknown[] = [
-      'nope',
-      [{ provider: 42, model: 'deepseek-chat' }],
-      [{ provider: 'deepseek' }],
-      [{ provider: '', model: 'deepseek-chat' }],
       [],
+      [routeA],
+      [routeA, routeA],
     ]
-    for (const allowedModels of malformedSettings) {
-      let policy: EffectivePolicy | undefined
-      expect(() => {
-        policy = effectivePolicy(read, { enabled: true, allowedModels: allowedModels as never })
-      }).not.toThrow()
-      expect(policy).toEqual({ state: 'unprovable' })
+    for (const input of inputs) {
+      expect(() => effectivePolicy(input)).not.toThrow()
     }
   })
 })

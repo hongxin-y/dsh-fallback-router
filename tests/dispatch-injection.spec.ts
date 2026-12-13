@@ -445,7 +445,7 @@ describe('dispatch auto-match stage (wired through pickRoleByLlm)', () => {
 /** Policy-on `subagentModelSelection` settings-service double (host composition stand-in). */
 function provideSubagentPolicy(allowed: readonly { provider: string; model: string }[]): void {
   ctx.provide('subagentModelSelection', {
-    current: () => ({ enabled: true, allowedModels: allowed.map((route) => ({ ...route })) }),
+    allowedRoutes: () => allowed.map((route) => ({ ...route })),
   })
 }
 
@@ -616,10 +616,14 @@ describe('subagent routing policy (wiring, spec D1 ∩ D2)', () => {
     expect(switchEvents(agent)).toHaveLength(0)
   })
 
-  it('emits no override when the policy event is malformed (unprovable, fail-closed)', async () => {
+  it('emits no override when the live policy read throws (unprovable, fail-closed)', async () => {
     const logs = captureLogs()
     const { agent } = makeAgent('t2-unprovable', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent', agentPreset: 'coder' })
-    agent.session.append('subagent/model-selection-policy', { allowedModels: 'not-a-list' })
+    ctx.provide('subagentModelSelection', {
+      allowedRoutes: () => {
+        throw new Error('malformed settings')
+      },
+    })
     apply(ctx, cfg({ roles: coderRoles() }))
 
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
@@ -628,8 +632,8 @@ describe('subagent routing policy (wiring, spec D1 ∩ D2)', () => {
     expect(logs.some((message) => message.type === 'warn' && String(message.args[0]).includes('unreadable'))).toBe(true)
   })
 
-  it('injects exactly as 0.3.5 when the policy is off (settings disabled, no event)', async () => {
-    ctx.provide('subagentModelSelection', { current: () => ({ enabled: false, allowedModels: [] }) })
+  it('injects exactly as 0.3.5 when the policy is off (settings disabled)', async () => {
+    ctx.provide('subagentModelSelection', { allowedRoutes: () => undefined })
     const { agent } = makeAgent('t2-policy-off', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent', agentPreset: 'coder' })
     apply(ctx, cfg({ roles: coderRoles() }))
 
@@ -670,7 +674,7 @@ describe('chainHeads recording (plan dsh-012 T5 / T2 M3)', () => {
   })
 
   it('does not record an injected head when the policy is off (0.3.5 inject still happens)', async () => {
-    ctx.provide('subagentModelSelection', { current: () => ({ enabled: false, allowedModels: [] }) })
+    ctx.provide('subagentModelSelection', { allowedRoutes: () => undefined })
     const { agent } = makeAgent('t5-head-off', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent', agentPreset: 'coder' })
     apply(ctx, cfg({ roles: coderRoles() }))
 

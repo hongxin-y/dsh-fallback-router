@@ -46,13 +46,13 @@ function captureLogs(): Array<{ type: string; args: unknown[] }> {
 /** Policy-on `subagentModelSelection` settings-service double (host composition stand-in). */
 function provideSubagentPolicy(allowed: readonly { provider: string; model: string }[]): void {
   ctx.provide('subagentModelSelection', {
-    current: () => ({ enabled: true, allowedModels: allowed.map((route) => ({ ...route })) }),
+    allowedRoutes: () => allowed.map((route) => ({ ...route })),
   })
 }
 
 /** Policy-off double: the service exists but is disabled (0.3.5 selection). */
 function providePolicyOff(): void {
-  ctx.provide('subagentModelSelection', { current: () => ({ enabled: false, allowedModels: [] }) })
+  ctx.provide('subagentModelSelection', { allowedRoutes: () => undefined })
 }
 
 
@@ -147,10 +147,14 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
     expect(config).toEqual({ provider: 'other', model: 'gpt-4o' })
   })
 
-  it('skips the switch fail-closed when the policy event is malformed (unprovable), without a blocked record', async () => {
+  it('skips the switch fail-closed when the live policy read throws (unprovable), without a blocked record', async () => {
     const logs = captureLogs()
     const { agent } = makeAgent('t3-unprovable', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent' })
-    agent.session.append('subagent/model-selection-policy', { allowedModels: 'not-a-list' })
+    ctx.provide('subagentModelSelection', {
+      allowedRoutes: () => {
+        throw new Error('malformed settings')
+      },
+    })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4'] }))
 
     const action = await dispatchRequestError(ctx, agent)
@@ -182,19 +186,18 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
 })
 
 /**
- * Guarded policy settings read (qc fix wave W-002 + S-hard): the
- * `subagentModelSelection` read is throw-safe on every request path (the
- * always-cap site had no local catch) and retains the freshest successful
- * snapshot per agent, so a mid-session service disappearance keeps a
- * proven-enabled policy constraining (fail-closed) instead of reverting to
- * unconstrained 0.3.5 switching. Agents never proven enabled stay disabled —
- * 0.3.5 selection unchanged.
+ * Guarded policy read (qc fix wave W-002 + S-hard): the live
+ * `subagentModelSelection.allowedRoutes()` read is throw-safe on every request
+ * path (the always-cap site had no local catch). A failed read fails CLOSED
+ * for an agent the host has restricted at least once (unprovable ⇒ no switch),
+ * while an agent never proven restricted stays disabled — 0.3.5 selection
+ * unchanged.
  */
-describe('guarded policy settings read (qc fix wave W-002 + S-hard)', () => {
+describe('guarded policy read (qc fix wave W-002 + S-hard)', () => {
   it('W-002: a throwing settings read warns and the always-cap request listener survives (host seed stands)', async () => {
     const logs = captureLogs()
     const unprovide = ctx.provide('subagentModelSelection', {
-      current: () => {
+      allowedRoutes: () => {
         throw new Error('settings service exploded')
       },
     })
@@ -216,39 +219,39 @@ describe('guarded policy settings read (qc fix wave W-002 + S-hard)', () => {
     unprovide()
   })
 
-  it('S-hard: after the service disappears mid-session the last-known enabled policy still constrains (fail-closed)', async () => {
+  it('S-hard: after the service disappears mid-session a once-restricted agent reads unprovable (fail-closed, no switch)', async () => {
     const unprovide = ctx.provide('subagentModelSelection', {
-      current: () => ({ enabled: true, allowedModels: [{ provider: 'deepseek', model: 'deepseek-chat' }] }),
+      allowedRoutes: () => [{ provider: 'deepseek', model: 'deepseek-chat' }],
     })
     const { agent } = makeAgent('s-hard-vanish', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent' })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4', 'deepseek/deepseek-chat'] }))
 
-    // Step 1 — live read proves enabled and retains the snapshot; the switch
-    // lands on the first in-allowlist candidate (deepseek), not the head.
+    // Step 1 — live read proves enabled; the switch lands on the first
+    // in-allowlist candidate (deepseek), not the head.
     expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
 
-    // The service disappears mid-session.
+    // The service disappears mid-session; the host restricted this agent at
+    // least once, so a missing service is not proof the policy is off.
     unprovide()
 
-    // Step 2 — a fail-open read (settings undefined → disabled) would switch
-    // 0.3.5-style to the off-allowlist head anthropic; the last-known
-    // snapshot keeps the allowlist blocking it instead.
+    // Step 2 — unprovable: the plugin-originated switch is skipped entirely
+    // (no request, no blocked record) rather than reverting to an
+    // unconstrained 0.3.5 walk.
     const second = await dispatchRequestError(ctx, agent, { step: 2, provider: 'deepseek' })
     expect(second).toBeUndefined()
-    expect(blockedAttempts(ctx)?.get('s-hard-vanish')?.route)
-      .toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
+    expect(blockedAttempts(ctx)?.size).toBe(0)
     const kept = await dispatchRequest(ctx, agent, { provider: 'deepseek', model: 'deepseek-chat' }, { step: 2 })
     expect(kept).toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
   })
 
-  it('S-hard: a later THROWING read falls back to the last-known enabled allowlist (still constrains)', async () => {
+  it('S-hard: a later THROWING read reads unprovable (fail-closed, no switch)', async () => {
     let explode = false
     const unprovide = ctx.provide('subagentModelSelection', {
-      current: () => {
+      allowedRoutes: () => {
         if (explode) throw new Error('settings service exploded')
-        return { enabled: true, allowedModels: [{ provider: 'deepseek', model: 'deepseek-chat' }] }
+        return [{ provider: 'deepseek', model: 'deepseek-chat' }]
       },
     })
     const logs = captureLogs()
@@ -260,26 +263,25 @@ describe('guarded policy settings read (qc fix wave W-002 + S-hard)', () => {
       .toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
 
     explode = true
-    // The decision read throws, the warn fires, and the retained enabled
-    // allowlist still keeps the off-allowlist head unsent.
+    // The decision read throws, the warn fires, and the unprovable state keeps
+    // the off-allowlist head unsent.
     const second = await dispatchRequestError(ctx, agent, { step: 2, provider: 'deepseek' })
     expect(second).toBeUndefined()
-    expect(blockedAttempts(ctx)?.get('s-hard-throw')?.route)
-      .toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
+    expect(blockedAttempts(ctx)?.size).toBe(0)
     expect(logs.some((message) => message.type === 'warn'
       && String(message.args[0]).includes('settings read failed'))).toBe(true)
     unprovide()
   })
 
-  it('S-hard: never-enabled (disabled snapshot, then service removed) stays disabled — 0.3.5 selection unchanged', async () => {
+  it('S-hard: never-enabled (disabled, then service removed) stays disabled — 0.3.5 selection unchanged', async () => {
     const unprovide = ctx.provide('subagentModelSelection', {
-      current: () => ({ enabled: false, allowedModels: [] }),
+      allowedRoutes: () => undefined,
     })
     const { agent } = makeAgent('s-hard-never', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent' })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4', 'deepseek/deepseek-chat'] }))
 
-    // Step 1 — the disabled snapshot is retained as the last-known truth and
-    // resolves disabled: the head switches exactly as 0.3.5.
+    // Step 1 — the live read resolves disabled: the head switches exactly as
+    // 0.3.5 and the agent is never marked restricted.
     expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })

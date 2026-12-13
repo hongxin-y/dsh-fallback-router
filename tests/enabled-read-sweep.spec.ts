@@ -26,8 +26,10 @@
  *
  * The allowlist families (each entry cites why it is legal):
  * - subagent-policy `state: 'enabled'` family — the dsh subagent plugin's
- *   policy-state enum value ('enabled' vs 'disabled') plus the settings
- *   payload's own `enabled` boolean: a different concept, not FallbacksConfig.
+ *   policy-state enum value ('enabled' vs 'disabled'): a different concept,
+ *   not FallbacksConfig. (0.3.0-rc.1 exposes the policy settings as a model
+ *   route list without an `enabled` boolean, so that arm of the allowlist is
+ *   gone with the payload field.)
  * - gateway `LEGACY_KEYS` strip set — the removed key is tolerated on read
  *   and stripped from every snapshot/write (stored profiles must keep
  *   loading); `tests/gateway.spec.ts` pins the legacy round-trip.
@@ -103,8 +105,7 @@ const ALLOWED_ENABLED_HITS: readonly AllowlistEntry[] = [
   // Subagent-policy `state: 'enabled'` family — the dsh subagent plugin's
   // policy-state enum value and the settings payload's own `enabled`
   // boolean (the host contract), NOT the removed FallbacksConfig switch.
-  { file: 'subagent-policy.ts', pattern: /state: 'enabled'/, count: 3, reason: "subagent-policy state enum ('enabled' arm)" },
-  { file: 'subagent-policy.ts', pattern: /readonly enabled: boolean|settings\.enabled/, count: 2, reason: 'the dsh settings payload carries its own `enabled` boolean (host contract, not FallbacksConfig)' },
+  { file: 'subagent-policy.ts', pattern: /state: 'enabled'/, count: 2, reason: "subagent-policy state enum ('enabled' arm)" },
   { file: 'gateway.ts', pattern: /state: 'enabled'/, count: 3, reason: "subagent-policy state enum ('enabled' arm) in the gateway wire types" },
   { file: 'gateway.ts', pattern: /policy\.state !== 'enabled'/, count: 1, reason: "subagent-policy state enum ('enabled' arm) — the allowlist sync write gate" },
   { file: 'gateway.ts', pattern: /^\s*'enabled',\s*$/, count: 1, reason: 'LEGACY_KEYS strip set — the removed key is tolerated on read and stripped from every snapshot/write' },

@@ -83,7 +83,8 @@ export class MemorySettings extends Service {
 
   /** Reset a section, then set the supplied fields (the `SettingsForms` face). */
   async replace(ns: SettingsNamespace, section: object): Promise<void> {
-    await this.persist(ns, structuredClone(section))
+    // The host face types the section as `object`; a stored section is a record.
+    await this.persist(ns, structuredClone(section) as Record<string, unknown>)
     this.emitCommitted(ns)
   }
 

@@ -31,6 +31,7 @@ import {
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { apply } from '../src/index.ts'
 import { defaultFallbacksConfig, namedFallbackProvider, NAMED_FALLBACK_MODEL, type FallbacksConfig } from '../src/config.ts'
+import { defaultRules, DEFAULT_PROVIDER_RETRY, type ModelProfile } from '../src/models.ts'
 import { OFFICIAL_FLASH } from '../src/time-slots.ts'
 import {
   EMPTY_EFFECTIVE_CHAIN_CODE,
@@ -50,7 +51,7 @@ import {
 } from '../src/virtual-adapter.ts'
 import { FALLBACKS_PROFILE_ENTRY } from '../src/gateway.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { alwaysPolicy, cfg, dispatchRequest, makeAgent } from './support/harness.ts'
+import { alwaysPolicy, cfg, dispatchRequest, dispatchRequestError, dispatchRequestProposal, makeAgent } from './support/harness.ts'
 
 const HEAD_PROVIDER = 'deepseek-official'
 const HEAD_MODEL = 'deepseek-flash'
@@ -274,6 +275,70 @@ describe('named chain virtual routes', () => {
     await collect(ctx.llm.stream({ provider, model: NAMED_FALLBACK_MODEL, messages: [] }))
     expect(stub.calls).toHaveLength(1)
     expect(stub.calls[0]).toMatchObject({ provider: HEAD_PROVIDER, model: HEAD_MODEL })
+  })
+
+  it('retries a truncated stream on the actual provider and falls back when its budget is spent', async () => {
+    const primary = new StubHeadAdapter()
+    const failure = { code: 'TRANSPORT', message: 'upstream stream ended before a completion event' }
+    vi.spyOn(primary, 'stream').mockImplementation(async function* (options) {
+      primary.calls.push({ provider: options.provider, model: options.model, options })
+      yield { type: 'finish', reason: { kind: 'error', failure } }
+    })
+    const valley = new StubHeadAdapter()
+    ctx.llm.registerAdapter(['primary'], primary)
+    ctx.llm.registerAdapter(['valley'], valley)
+    const model: ModelProfile = {
+      id: 'main', name: 'Main', kind: 'route', provider: 'primary', model: 'primary-model',
+      windows: [], fallback: 'official', officialModel: OFFICIAL_FLASH, extraRoutes: [],
+      expose: false, reasoningEffort: '', rules: { ...defaultRules(), codes: ['AUTH'] },
+    }
+    apply(ctx, cfg({
+      triggerCodes: ['AUTH'],
+      models: [
+        model,
+        {
+          ...model, id: 'valley', provider: 'valley', model: 'valley-model',
+          fallback: 'none', extraRoutes: [],
+        },
+        {
+          ...model, id: 'work', name: 'Work', kind: 'combo', provider: '', model: '', expose: true,
+          windows: [
+            { preset: 'liang-peak', start: '', end: '', use: 'main' },
+            { preset: 'liang-valley', start: '', end: '', use: 'valley' },
+          ],
+          rules: { ...defaultRules(), codes: ['TRANSPORT'] },
+        },
+      ],
+      providers: [{ ...DEFAULT_PROVIDER_RETRY, provider: 'primary', initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 }],
+    }))
+    await vi.waitFor(() => expect(ctx.llm.listProviders().some(row => row.id === provider)).toBe(true))
+    const seed = { provider, model: NAMED_FALLBACK_MODEL }
+    const { agent } = makeAgent('named-transport', { ...seed, served: seed })
+    const signal = new AbortController().signal
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-09T11:59:59+08:00'))
+    try {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const proposal = await dispatchRequestProposal(ctx, agent, seed, { signal })
+        expect(proposal).toEqual(seed)
+        const chunks = await collect(ctx.llm.stream({ ...proposal, messages: [], sessionId: agent.session.id, signal }))
+        expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure } })
+        // The first stream fails as peak ends. Its retries still belong to primary.
+        vi.setSystemTime(new Date('2026-11-09T12:00:01+08:00'))
+        expect(await dispatchRequestError(ctx, agent, { provider, failure, signal })).toEqual({ kind: 'retry' })
+        expect(primary.calls).toHaveLength(attempt + 1)
+        expect(stub.calls).toHaveLength(0)
+        expect(valley.calls).toHaveLength(0)
+      }
+      const proposal = await dispatchRequestProposal(ctx, agent, seed, { signal })
+      expect(proposal).toEqual(seed)
+      const chunks = await collect(ctx.llm.stream({ ...proposal, messages: [], sessionId: agent.session.id, signal }))
+      expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
+      expect(stub.calls).toHaveLength(1)
+      expect(primary.calls).toHaveLength(4)
+    } finally {
+      clearForcedRoute(agent.session.id)
+    }
   })
 
   it('atomically replaces named catalog routes and refreshes captured head retry policy on config replace', async () => {

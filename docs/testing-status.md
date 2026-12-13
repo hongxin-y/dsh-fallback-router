@@ -1,13 +1,45 @@
 # Testing status
 
-`pnpm test` is **green**: 61 files, 1413 assertions passed, 12 skipped (1425
+`pnpm test` is **green**: 61 files, 1410 assertions passed, 12 skipped (1422
 total). CI runs it without `continue-on-error`, so a regression blocks the
 workflow again.
 
 ```
 Test Files  61 passed (61)
-     Tests  1413 passed | 12 skipped (1425)
+     Tests  1410 passed | 12 skipped (1422)
 ```
+
+## What changed in 0.3.0-rc.1 (host API migration)
+
+The host moved four seams the plugin reads; the source changes are behaviour
+preserving (the suite asserts the same routing contract), but the test doubles
+had to follow the new shapes:
+
+- **`SystemPrompt` needs the projection seam.** The service injects
+  `sessionProjections` and awaits one registration in its async `[Service.init]`,
+  so a bare `ctx.plugin(SystemPrompt)` leaves `ctx.systemPrompt` undefined. The
+  persona spec mounts the documented registration contract as a double.
+- **`SystemPrompt.section()` no longer refuses a duplicate name.** Same-name
+  sections stack, and the latest registration within a scope wins. The retired
+  "duplicate means the descriptor already delivered it" skip is gone: the live
+  dispatched persona deliberately shadows a persisted descriptor section (so a
+  settings edit reaches a resumed child), and the old duplicate message is now
+  just another contained refusal.
+- **`SessionProjectionRegistry.register()` is awaited and returns a handle.** The
+  role projection folds `stateSchema.parse` / `apply` / `wire.view` exactly like
+  the registry does (the registry itself now requires `sessionData` and a
+  `session.readonlyView()`, which a unit test has no subject for), and a contract
+  double pins the awaited `register` + `dispose`.
+- **`installModelSelection(agentCtx)` is notice-only.** Its `(ctx, selection)`
+  shape — the `agent/request` re-apply that made composition order decide the
+  served route — is gone; the host owns the step route through `AgentModel` over
+  the `modelSelection` projection. The composition specs now assert that the
+  switch stays on the pin and that the notice listener compares the step's
+  `modelSelection` payload with the persisted request header.
+- **The subagent policy settings expose a route list.** `allowedRoutes()` replaces
+  the `{ enabled, allowedModels }` payload, so the session-event reader and the
+  `enabled` arm of the allowlist sweep are gone; `effectivePolicy(routes |
+  undefined)` is the whole policy surface.
 
 ## What changed in 0.1.0
 

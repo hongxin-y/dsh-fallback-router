@@ -103,7 +103,17 @@ export interface RoleProjectionState {
  * reads. Structural on purpose — see the module header.
  */
 export interface RoleProjectionRegistryView {
-  register(unit: RoleProjectionUnit): () => void
+  /**
+   * DSH 0.3.0-rc.1 registration: awaited, yielding a ready handle. The old
+   * synchronous disposer return is deprecated upstream; the handle's
+   * `dispose()` releases this registration.
+   */
+  register(unit: RoleProjectionUnit): Promise<RoleProjectionHandleView>
+}
+
+/** The ready registration handle the live registry yields (the subset we use). */
+export interface RoleProjectionHandleView {
+  dispose(): Promise<void>
 }
 
 /**
@@ -319,6 +329,14 @@ export interface RoleProjectionOptions {
   debug?: (message: string) => void
 }
 
+/** The installed child's lifetime: withdraw it now, or wait for registration to settle. */
+export interface RoleProjectionInstall {
+  /** Withdraw the child (and with it the key). Never throws. */
+  dispose(): void
+  /** Settles once the registration attempt has landed or degraded — never rejects. */
+  readonly ready: Promise<void>
+}
+
 /** Best-effort human-readable message from an arbitrary thrown value. */
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -341,7 +359,7 @@ function errorMessage(error: unknown): string {
  * @param options - contained debug sink.
  * @returns the disposer that withdraws the child (and with it the key).
  */
-export function installRoleProjection(ctx: Context, options: RoleProjectionOptions = {}): () => void {
+export function installRoleProjection(ctx: Context, options: RoleProjectionOptions = {}): RoleProjectionInstall {
   const debug = (message: string): void => {
     try {
       options.debug?.(message)
@@ -349,6 +367,11 @@ export function installRoleProjection(ctx: Context, options: RoleProjectionOptio
       // Never-throws invariant: a throwing sink must not escape the install.
     }
   }
+  let handle: RoleProjectionHandleView | undefined
+  let land: () => void = () => {}
+  const ready = new Promise<void>((resolve) => {
+    land = resolve
+  })
   let child: { dispose(): unknown } | undefined
   try {
     child = ctx.inject(['sessionProjections'], (projectionCtx) => {
@@ -360,23 +383,46 @@ export function installRoleProjection(ctx: Context, options: RoleProjectionOptio
           debug(
             'llm-router: role projection not registered — the resolved sessionProjections service is not a registry (the badge shows no role on this composition)',
           )
+          land()
           return () => {}
         }
-        return registry.register(roleProjectionUnit)
+        // Upstream registration is asynchronous (0.3.0-rc.1): await the ready
+        // handle, keep it for teardown, and contain a refusal/rejection.
+        void Promise.resolve()
+          .then(() => registry.register(roleProjectionUnit))
+          .then(
+            (registered) => {
+              handle = registered
+            },
+            (error: unknown) => {
+              debug(`llm-router: role projection not registered (contained): ${errorMessage(error)}`)
+            },
+          )
+          .finally(land)
+        return () => {
+          void handle?.dispose().catch(() => {
+            // A throwing release must not escape the seam's dispose either.
+          })
+        }
       } catch (error) {
         // Contained: a registry that refuses the unit must not break the plugin.
         debug(`llm-router: role projection not registered (contained): ${errorMessage(error)}`)
+        land()
         return () => {}
       }
     })
   } catch (error) {
     debug(`llm-router: role projection install skipped (contained): ${errorMessage(error)}`)
+    land()
   }
-  return () => {
-    try {
-      child?.dispose()
-    } catch {
-      // A throwing teardown must not escape the seam's dispose either.
-    }
+  return {
+    dispose(): void {
+      try {
+        child?.dispose()
+      } catch {
+        // A throwing teardown must not escape the seam's dispose either.
+      }
+    },
+    ready,
   }
 }

@@ -170,6 +170,14 @@ export interface ForcedRoute {
   once?: boolean
 }
 
+/** The real hop behind the host's frozen virtual provider for one attempt. */
+export interface VirtualDispatch {
+  provider: string
+  sessionId: string | undefined
+  route: ForcedRoute
+  retryStep?: number
+}
+
 const FORCED_ROUTES = new Map<string, ForcedRoute>()
 
 /** Per-session count of `agent/request` dispatches (one-shot pin bookkeeping). */
@@ -369,9 +377,9 @@ function restoreEnvelopeProvenance(messages: DelegatedMessage[]): DelegatedMessa
 
 /**
  * The virtual adapter (P1/P3). `stream()` is a thin head-delegate, never a
- * second routing engine: no chain walk, cooldown, caps, revert bookkeeping,
- * or state writes live here — those stay in the `agent/request` /
- * `agent/request-error` listeners. Exported so the defensive guard paths
+ * second routing engine: chain walks, cooldowns, and caps stay in the request
+ * listeners. The adapter records the hop it actually dispatched so the error
+ * listener can attribute failures across time-slot changes. Exported so the defensive guard paths
  * the registration lifecycle cannot reach (a registered route whose `llm`
  * vanished mid-teardown) stay unit-testable by direct construction.
  */
@@ -379,6 +387,7 @@ export class FallbacksChainAdapter extends LlmAdapter {
   constructor(
     private readonly readConfig: () => FallbacksConfig,
     private readonly getLlm: () => LlmRuntime | undefined,
+    private readonly dispatched?: WeakMap<AbortSignal, VirtualDispatch>,
   ) {
     super()
   }
@@ -547,41 +556,50 @@ export class FallbacksChainAdapter extends LlmAdapter {
   override stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     const config = this.readConfig()
     const now = new Date()
-    const named = namedFallbackChain(config, options.provider)
+    const { signal, sessionId, provider } = options
+    const dispatch = options.purpose === undefined && sessionId !== undefined && signal !== undefined
+      ? this.dispatched
+      : undefined
+    const previous = signal === undefined ? undefined : dispatch?.get(signal)
+    const retryRoute = previous?.retryStep !== undefined && previous.provider === provider && previous.sessionId === sessionId
+      ? previous.route
+      : undefined
+    if (signal !== undefined) dispatch?.delete(signal)
+    const named = namedFallbackChain(config, provider)
     if (options.provider !== FALLBACKS_PROVIDER && (options.model !== NAMED_FALLBACK_MODEL || named === undefined)) {
-      throw new LlmError('llm-router: unknown named fallback route', UNDISPATCHABLE_HEAD_CODE)
+      throw LlmError.fromFailure({ message: 'llm-router: unknown named fallback route', code: UNDISPATCHABLE_HEAD_CODE })
     }
     // A failure switch decided in `agent/request-error` pins the hop for THIS
     // session: the host already froze the step's selection (and rejects any
     // request-config rewrite), so the switch is honoured here, at dispatch.
     // A session-pinned route serves its first retry even when the chain
     // itself is momentarily undispatchable (e.g. every sibling cooled).
-    const pinnedRoute = forcedRouteOf((options as { sessionId?: string }).sessionId)
+    const pinnedRoute = retryRoute ?? forcedRouteOf(sessionId)
     const pinnedHead = forcedHeadOf(pinnedRoute)
     const chain = named === undefined
       ? resolveEffectiveChain(config, now, config.tz ?? 'Asia/Shanghai')
       : (this.namedChainAt(config, options.provider, now) ?? [])
     if (chain.length === 0 && pinnedHead === undefined) {
-      throw new LlmError(
-        'llm-router: the effective chain is empty — the virtual FallbacksChain route has no head to delegate to',
-        EMPTY_EFFECTIVE_CHAIN_CODE,
-      )
+      throw LlmError.fromFailure({
+        message: 'llm-router: the effective chain is empty — the virtual FallbacksChain route has no head to delegate to',
+        code: EMPTY_EFFECTIVE_CHAIN_CODE,
+      })
     }
     const head = pinnedHead ?? this.headForProvider(options.provider, config, now)
     if (head === undefined) {
-      throw new LlmError(
-        'llm-router: the effective chain head cannot be dispatched (non-conforming all-day, wildcard, malformed, or self-route) — refusing to delegate',
-        UNDISPATCHABLE_HEAD_CODE,
-      )
+      throw LlmError.fromFailure({
+        message: 'llm-router: the effective chain head cannot be dispatched (non-conforming all-day, wildcard, malformed, or self-route) — refusing to delegate',
+        code: UNDISPATCHABLE_HEAD_CODE,
+      })
     }
     const llm = this.getLlm()
     if (llm === undefined) {
       // The route is registered on a live `llm` service; absence means the
       // fiber is tearing down. Defensive — never silently drop the call.
-      throw new LlmError(
-        'llm-router: the llm runtime is unavailable — cannot delegate the FallbacksChain call',
-        LLM_UNAVAILABLE_CODE,
-      )
+      throw LlmError.fromFailure({
+        message: 'llm-router: the llm runtime is unavailable — cannot delegate the FallbacksChain call',
+        code: LLM_UNAVAILABLE_CODE,
+      })
     }
     // 推理等级: a profile that pins an effort for this exact head route wins
     // over the head's own default; an unpinned route keeps whatever the caller
@@ -591,6 +609,11 @@ export class FallbacksChainAdapter extends LlmAdapter {
     const pinned = pinnedRoute !== undefined && pinnedHead !== undefined
       ? pinnedRoute.effort
       : pinnedEffort(config, head.provider, head.model)
+    if (signal !== undefined) dispatch?.set(signal, {
+      provider,
+      sessionId,
+      route: { ...head, effort: pinned },
+    })
     return llm.stream({
       ...options,
       provider: head.provider,
@@ -611,7 +634,11 @@ export class FallbacksChainAdapter extends LlmAdapter {
  * @returns the reconcile thunk — call it from the settings `onChange` hook
  *   (child activation runs one reconcile on its own).
  */
-export function installFallbacksAdapter(ctx: Context, readConfig: () => FallbacksConfig): () => void {
+export function installFallbacksAdapter(
+  ctx: Context,
+  readConfig: () => FallbacksConfig,
+  dispatched?: WeakMap<AbortSignal, VirtualDispatch>,
+): () => void {
   let llm: LlmRuntime | undefined
   type Registration = ReturnType<LlmRuntime['registerAdapter']>
   let disposeAdapter: Registration | undefined
@@ -620,7 +647,7 @@ export function installFallbacksAdapter(ctx: Context, readConfig: () => Fallback
   const logger = ctx.logger('llm-router')
   // The adapter reads the `llm` binding at CALL time (the inject child swaps
   // it as the service appears/disappears) and the config at call time.
-  const adapter = new FallbacksChainAdapter(readConfig, () => llm)
+  const adapter = new FallbacksChainAdapter(readConfig, () => llm, dispatched)
 
   const reconcile = () => {
     const config = readConfig()

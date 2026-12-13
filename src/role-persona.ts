@@ -31,16 +31,23 @@
  * Containment (the seam's degrade-never-crash invariant, and required here
  * because a throwing serial `agent/created` listener fails agent creation):
  * only an agent whose id hits the shared record map is touched (a miss is a
- * silent no-op), the registry's exact same-name SCOPED section duplicate means
- * a persona section is already on that scope (one attribution-free debug line,
- * no verdict — the registry cannot say who registered it), and every other
- * throw — including a failed fiber activation — is contained to ONE debug line
- * plus the record's sticky `personaNotApplied`.
+ * silent no-op), and every throw — including a failed fiber activation — is
+ * contained to ONE debug line plus the record's sticky `personaNotApplied`.
+ *
+ * Duplicate names (DSH 0.3.0-rc.1): `SystemPrompt.section()` no longer throws
+ * for a name a scope already carries — it appends, and the registry's rule is
+ * "the nearest scope wins, then the LATEST registration within that scope". A
+ * resumed child whose descriptor already placed the deployment-prefix section
+ * therefore gets THIS live registration stacked on top of it (this listener's
+ * text wins, and disposing it reveals the descriptor's again). That is the
+ * intent: the dispatched role's current persona must beat a persona persisted
+ * by an earlier run, including after a settings edit. The earlier
+ * duplicate-message skip is gone with the throw it matched.
  *
  * @module dsh-fallback-router/role-persona
  */
 
-import type { Context, Fiber } from '@deepseek-ai/cordis'
+import { Context, type Fiber } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { personaForRole, type SubagentSeamRecord } from './subagents-seam.ts'
@@ -101,7 +108,7 @@ function rolePersonaStateFor(root: Context): Map<string, object> {
  * registrations; a fiber teardown stops it as well).
  */
 export function installRolePersona(ctx: Context, options: RolePersonaOptions): RolePersona {
-  const root = ctx.root
+  const root = ctx[Context.root]
   const registered = rolePersonaStateFor(root)
   /**
    * This listener's identity in `registered`: it owns every claim it makes, and
@@ -179,45 +186,15 @@ export function installRolePersona(ctx: Context, options: RolePersonaOptions): R
     registered.set(agent.id, owner)
     try {
       const fiber = agent.ctx.inject(['systemPrompt'], (scope) => {
-        try {
-          scope.systemPrompt.section({
-            name: PERSONA_PREFIX_SECTION,
-            order: scope.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-            text,
-          })
-        } catch (error) {
-          // The ONE skippable failure — the registry's duplicate for THIS name
-          // in a SCOPED layer: the scope already carries a section of this
-          // name (a sibling listener's registration, or one a resumed child's
-          // own scope brought with it — upstream `applyChildOverrides` composes
-          // the descriptor's persona there), i.e. the persona IS delivered and
-          // must not be reported missing, whoever registered the section.
-          //
-          // Upstream `SystemPrompt.section` throws a plain `Error` and the
-          // registry exposes no read of its registered names, so the message is
-          // the only available signal. It is matched EXACTLY, name included, so
-          // a duplicate of any OTHER registry entry (context, variable, or the
-          // unscoped global section, each with its own wording) and every other
-          // registration failure still reach the contained verdict below. It
-          // cannot tell WHO registered the name, so the debug line below states
-          // only what is known: a same-name section already exists in this
-          // scope, so THIS listener did not install the persona. Any same-name
-          // section the scope already carries is skipped, whoever put it there.
-          // simplify: message-coupled — an upstream reword downgrades this skip
-          // to a contained degrade (a false "persona not applied" for a persona
-          // the already-present section delivered). Upgrade path: a typed
-          // error/code from `SystemPrompt.section`.
-          if (
-            error instanceof Error &&
-            error.message === `prompt section "${PERSONA_PREFIX_SECTION}" is already registered in this scope`
-          ) {
-            debug(
-              `llm-router: role persona for agent "${agent.id}" not installed — a section named "${PERSONA_PREFIX_SECTION}" already exists in its scope: ${errorMessage(error)}`,
-            )
-            return
-          }
-          contain(agent, record, error)
-        }
+        // Latest registration within a scope wins on 0.3.0-rc.1, so this
+        // registration deliberately SHADOWS a same-name section the scope
+        // already carries (see the module header). Only a real refusal is a
+        // verdict.
+        scope.systemPrompt.section({
+          name: PERSONA_PREFIX_SECTION,
+          order: scope.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+          text,
+        })
       })
       fibers.set(agent.id, fiber)
       // The child fiber activates on its own tick; awaiting it is what makes the

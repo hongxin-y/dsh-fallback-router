@@ -57,6 +57,14 @@ export type { FallbacksRoleRule } from './config.ts'
  * rules are subagent-only (PR #62 feedback). */
 export type Origin = 'root' | 'subagent'
 
+/**
+ * Diagnostic origin of a live session header: only `'subagent'` is a child;
+ * the host's other values (`'side'`, `'rewind'`) and an absent origin are roots.
+ */
+export function diagnosticOrigin(headerOrigin: string | undefined): Origin {
+  return headerOrigin === 'subagent' ? 'subagent' : 'root'
+}
+
 /** Loose agent shape sufficient for role resolution (spec §3 / brief). */
 export interface AgentLike {
   options?: {
@@ -65,7 +73,8 @@ export interface AgentLike {
   }
   session?: {
     header?: {
-      origin?: Origin
+      /** The host's `SessionOrigin` (`'subagent' | 'side' | 'rewind'`), absent on roots. */
+      origin?: string
       /** Dispatch-time explicit role carrier (plan fallbacks-role-automatch Task 2). */
       agentPreset?: string
     }
