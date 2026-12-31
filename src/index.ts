@@ -37,7 +37,6 @@
  * @module dsh-fallback-router
  */
 
-import { createRequire } from 'node:module'
 import type { Context, Logger } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -153,13 +152,13 @@ export const name = 'llm-router'
 export const provide = ['llm-router'] as const
 
 /**
- * The plugin's version, read once from the package manifest at module load
- * (zero build changes): `createRequire(import.meta.url)` resolves relative
- * to this module, so `../package.json` is the repo root under src/vitest and
- * the package root when published (`dist/index.js` — `../package.json`, and
- * npm `files` always ships package.json).
+ * The plugin's package.json version, injected as a literal by the build/test
+ * tooling. Baking it in keeps module loading independent of the on-disk
+ * package layout: a linked or junctioned `dist` can resolve to a real path
+ * whose ancestors contain no package.json (the artifact-store layout).
  */
-const { version } = createRequire(import.meta.url)('../package.json')
+declare const __DSH_FALLBACK_ROUTER_VERSION__: string
+const version = __DSH_FALLBACK_ROUTER_VERSION__
 
 /**
  * The named cordis service `ctx.get('llm-router')` exposes while the

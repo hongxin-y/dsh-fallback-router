@@ -8,7 +8,9 @@
  *   (syntax check only, no execution, no dependency resolution). The original
  *   design called for `new vm.SourceTextModule(...)`, but Node 24 removed the
  *   experimental `vm.Module` API; `--check --input-type=module` is Node's
- *   built-in parse-only ESM path and matches the old guard's semantics.
+ *   built-in parse-only ESM path and matches the old guard's semantics. The
+ *   host bundle must also carry the package.json version injected by tsdown,
+ *   not an unresolved placeholder or a runtime manifest read.
  * - client bundle: `dist/client/index.js` is a CJS closure -> `vm.Script`
  *   (classic-script compile at construction).
  *
@@ -23,6 +25,7 @@ const targets = [
   { name: 'host', file: 'dist/index.js', kind: 'esm' },
   { name: 'client', file: 'dist/client/index.js', kind: 'cjs' },
 ]
+const { version: packageVersion } = JSON.parse(readFileSync('package.json', 'utf8'))
 
 let failed = false
 for (const { name, file, kind } of targets) {
@@ -42,6 +45,10 @@ for (const { name, file, kind } of targets) {
           result.error?.message ??
           'syntax check failed'),
       )
+    } else if (code.includes('__DSH_FALLBACK_ROUTER_VERSION__')) {
+      error = new Error('unresolved build-time version placeholder')
+    } else if (!code.includes(JSON.stringify(packageVersion))) {
+      error = new Error(`package version ${packageVersion} is not embedded`)
     }
   } else {
     try {
@@ -56,6 +63,8 @@ for (const { name, file, kind } of targets) {
     failed = true
     if (error instanceof SyntaxError) {
       console.error(`verify-dist: ${name} SyntaxError in ${file}: ${error.message}`)
+    } else if (error instanceof Error) {
+      console.error(`verify-dist: ${name} ${file}: ${error.message}`)
     } else {
       throw error
     }

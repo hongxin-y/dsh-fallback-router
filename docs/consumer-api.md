@@ -93,7 +93,7 @@ Once the plugin's settings write channel is bound, a service is registered on th
 ```ts
 {
   name: 'llm-router'          // matches the plugin name
-  version: string                // package.json version (snapshot taken at module load)
+  version: string                // package.json version, baked into the host bundle at build time
   resolveRole: typeof resolveRole
   resolveChain: typeof resolveChain
   validateFallbacksConfig: typeof validateFallbacksConfig
