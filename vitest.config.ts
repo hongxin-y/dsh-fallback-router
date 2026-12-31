@@ -50,6 +50,11 @@ import { defaultExclude, defineConfig } from 'vitest/config'
 // .vite-temp — so import.meta.url lies about the checkout. Run root (the
 // worktree when vitest is invoked there) is the honest anchor.
 const here = process.cwd()
+// Keep the test-time read of the plugin version in step with the build-time
+// literal injected by tsdown (see tsdown.config.ts and src/index.ts).
+const packageVersion = (JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')) as {
+  version: string
+}).version
 // Mode probe (qc3 F-002): the config serves TWO install modes — LINKED,
 // this dev tree's node_modules pointing at the local `@deepseek-ai/*` sources,
 // and REGISTRY (docs/install.md — the current mode on this branch), where
@@ -156,6 +161,9 @@ const stubPrimitivesDevDeps = {
 }
 
 export default defineConfig({
+  define: {
+    __DSH_FALLBACK_ROUTER_VERSION__: JSON.stringify(packageVersion),
+  },
   plugins: [stripInlinedDepSourceMaps, stubPrimitivesDevDeps, ...(linkedMode ? [dshLlmAttribution] : [])],
   test: {
     // Feature worktrees under `.worktrees/` carry duplicate copies of

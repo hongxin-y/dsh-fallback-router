@@ -18,7 +18,7 @@
  * > Note (plan llm-router-runtime-depatch T2): no `vi.mock('@deepseek-ai/
  * > dsh-agent')` exists anymore — the local dsh-agent patch (and its
  * > fallback-routing marker) is removed, so the real module is the only
- * > truth. These cases only drive `agent/request-error` (the decision path);
+ * > truth. These cases only drive `agent/request-finish` (the decision path);
  * > a future case that dispatches `agent/request` (the switch-apply path)
  * > must keep the host-native semantics pinned in `tests/host-native.spec.ts`
  * > and `tests/plugin.spec.ts` in sync.
@@ -32,7 +32,7 @@ import { installLlmRetryStub } from './support/llm-retry-stub.ts'
 import {
   alwaysPolicy,
   cfg,
-  dispatchRequestError,
+  dispatchRequestFinish,
   llmRetryEvents,
   makeAgent,
   normalPolicy,
@@ -60,7 +60,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
     // Retry 1 and 2: within budget → llm-retry owns recovery (durable
     // llm/retry events), the fallback never runs.
     for (let retry = 1; retry <= 2; retry += 1) {
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         failure: { message: '429', code: 'RATE_LIMIT' },
         retryPolicy: policy,
       })
@@ -72,7 +72,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
 
     // Retry 3: budget exhausted → llm-retry delegates (next()) → the trigger
     // code reaches the fallback → switch.
-    const delegated = await dispatchRequestError(ctx, agent, {
+    const delegated = await dispatchRequestFinish(ctx, agent, {
       failure: { message: '429', code: 'RATE_LIMIT' },
       retryPolicy: policy,
     })
@@ -91,7 +91,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
     const policy = normalPolicy({ maxRetries: 2, retryableCodes: ['RATE_LIMIT'] })
 
     for (const code of ['AUTH', 'QUOTA'] as const) {
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         failure: { message: `${code.toLowerCase()} failure`, code },
         retryPolicy: policy,
       })
@@ -114,7 +114,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
     // passes it through (TIMEOUT ∉ triggerCodes) → the stub backoffs
     // (llm/retry, always) and owns the retry. No fallbacks/switch — the
     // fallback did NOT preempt the always backoff.
-    const nonTrigger = await dispatchRequestError(ctx, agent, {
+    const nonTrigger = await dispatchRequestFinish(ctx, agent, {
       failure: { message: 'busy', code: 'TIMEOUT' },
       retryPolicy: policy,
     })
@@ -126,7 +126,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
     // Trigger code (AUTH): the stub delegates first → the fallback decides →
     // the stub honors the downstream retry (downstream priority) — no extra
     // llm/retry event, the switch happens.
-    const trigger = await dispatchRequestError(ctx, agent, {
+    const trigger = await dispatchRequestFinish(ctx, agent, {
       failure: { message: 'bad key', code: 'AUTH' },
       retryPolicy: policy,
     })
@@ -146,7 +146,7 @@ describe('dual-plugin coexistence: llm-retry stub registered first (bundle order
     installLlmRetryStub(ctx)
     const policy = normalPolicy({ maxRetries: 2, retryableCodes: ['RATE_LIMIT', 'TIMEOUT'] })
 
-    const action = await dispatchRequestError(ctx, agent, {
+    const action = await dispatchRequestFinish(ctx, agent, {
       failure: { message: '429', code: 'RATE_LIMIT' },
       retryPolicy: policy,
     })

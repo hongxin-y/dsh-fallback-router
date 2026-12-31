@@ -23,7 +23,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
+import type { Agent, RequestFinishAction } from '@deepseek-ai/dsh-agent'
 import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type { LlmFailure, ResolvedRetryPolicy } from '@deepseek-ai/dsh-llm'
 
@@ -70,7 +70,7 @@ function backoff(
   key: string,
   retry: number,
   retryId: string,
-): RequestErrorAction {
+): RequestFinishAction {
   // Real shape (llm-retry types.ts): `retryId` is a branded `RetryId` and
   // `maxRetries` is REQUIRED on the normal variant (absent on always).
   // Branching on the literal `mode` lets the object satisfy the union.
@@ -109,22 +109,25 @@ export interface LlmRetryStubInternals {
 }
 
 /**
- * Install the llm-retry semantic double on `agent/request-error`.
+ * Install the llm-retry semantic double on `agent/request-finish`.
  * @returns the disposer (listeners also die with the context fiber).
  */
 export function installLlmRetryStub(ctx: Context, internals: LlmRetryStubInternals = {}): () => void {
   const newRetryId = internals.newRetryId
     ?? ((provider: string, turn: number, step: number, key: string, retry: number) =>
       `llm-retry-stub:${provider}:${turn}:${step}:${key}:${retry}`)
-  return ctx.on('agent/request-error', async (payload, next): Promise<RequestErrorAction> => {
-    const { agent, turn, step, provider, failure, retryPolicy: policy } = payload
+  return ctx.on('agent/request-finish', async (payload, next): Promise<RequestFinishAction> => {
+    const { agent, turn, step, config: { provider }, reason, retryPolicy: policy, signal } = payload
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
     if (policy === undefined) return next()
+    const failure = reason.failure
+    if (signal.aborted) return undefined
     const key = policyKey(policy)
     const prior = lastRetry(agent, turn, step, provider, key)
     if (policy.mode === 'always') {
       // Downstream first (ADR-2): settle `next()`; a downstream retry wins.
       // A throwing downstream falls back to backoff (settleDownstream).
-      let decision: RequestErrorAction
+      let decision: RequestFinishAction
       try {
         decision = await next()
       } catch {

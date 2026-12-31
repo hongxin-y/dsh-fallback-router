@@ -7,7 +7,7 @@
  * 无残留状态).
  *
  * **pendingSwitch lifecycle** (spec §5.1):
- * 1. **Produce** (decision point — request-error trigger-code or
+ * 1. **Produce** (decision point — request-finish trigger-code or
  *    agent/request always-cap): `writePending` stores the decision and clears
  *    `appliedTurnStep`, so a *fresh* decision is always applicable at the
  *    current (turn, step) — required for chains (decision B→C must apply even
@@ -57,7 +57,7 @@ export interface PendingSwitch {
    * What the failure was about — absent means `'route'`, the semantics every
    * switch had before request-scoped codes existed (same optional-with-a-
    * documented-default idiom as `FallbacksRole.fallback`). Only the
-   * `agent/request-error` listener ever sets `'request'`.
+   * `agent/request-finish` listener ever sets `'request'`.
    */
   scope?: SwitchScope
 }

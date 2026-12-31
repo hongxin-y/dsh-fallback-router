@@ -1,13 +1,41 @@
 # Testing status
 
-`pnpm test` is **green**: 61 files, 1410 assertions passed, 12 skipped (1422
+`pnpm test` is **green**: 62 files, 1415 tests passed, 12 skipped (1427
 total). CI runs it without `continue-on-error`, so a regression blocks the
 workflow again.
 
 ```
-Test Files  61 passed (61)
-     Tests  1410 passed | 12 skipped (1422)
+Test Files  62 passed (62)
+     Tests  1415 passed | 12 skipped (1427)
 ```
+
+## What changed in 0.4.0-rc.2 (host API migration)
+
+The host replaced the failure-only `agent/request-error` waterfall with
+`agent/request-finish`, which runs after every finished model-request attempt
+and reports normalized failures on `reason.failure` for `error` and `aborted`
+finish reasons.
+
+- **Both recovery listeners moved to `agent/request-finish`.** The custom
+  per-provider retry listener and the fallback-switch listener now read the
+  serving provider from `payload.config.provider` and the failure from
+  `reason.failure`. They pass every non-failure finish (`stop`, `tool-calls`,
+  `max-tokens`) through `next()` without touching state, and still leave a
+  cancelled turn (`signal.aborted`) alone.
+- **The test loop double follows the host seam.** `dispatchRequestFinish` in
+  the harness emits a full `RequestFinishPayload` (attempt id, call config,
+  finish reason, timings, retry policy and signal), while the `llm-retry`
+  semantic double registers on the same waterfall and ignores non-failure
+  finishes. Existing routing, retry, coexistence and always-mode matrices keep
+  their original assertions.
+- **New contract coverage pins the seam.** `tests/request-finish.spec.ts` adds
+  cases for successful finishes, a live-turn aborted failure carrying
+  `reason.failure`, and an already-cancelled turn whose aborted finish must not
+  retry or switch.
+- **Dependency floor moved to `0.4.0-rc.2`.** `engines.dsh` and every
+  `@deepseek-ai/dsh-*` peer now target `^0.4.0-rc.2`, with
+  `@deepseek-ai/cordis` at `^4.3.0` and `@deepseek-ai/schemastery` at
+  `^3.21.0`.
 
 ## What changed in 0.3.0-rc.1 (host API migration)
 
@@ -58,7 +86,7 @@ retry re-use the same selection, so a switch can no longer ride the retry.
 
 0.1.0 therefore switches at **dispatch** instead:
 
-1. `agent/request-error` decides as before and commits a pending switch;
+1. `agent/request-finish` decides as before and commits a pending switch;
 2. the next `agent/request` **pins** the hop for that session
    (`pinForcedRoute` in `src/virtual-adapter.ts`) and returns the seed untouched;
 3. the virtual adapter reads `options.sessionId` (the loop puts `sessionId` on

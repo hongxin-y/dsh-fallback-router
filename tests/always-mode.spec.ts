@@ -4,7 +4,7 @@
  * The cap lives at the `agent/request` boundary: count durable `llm/retry`
  * events for the current (turn, step, provider) with `mode: 'always'`, and
  * switch once the count reaches `alwaysModeRetryCap` (0 disables). The
- * request-error listener must NOT preempt the always backoff — llm-retry's
+ * request-finish listener must NOT preempt the always backoff — llm-retry's
  * always mode delegates downstream first, so non-triggerCode failures pass
  * through (the fallback only acts on trigger codes there).
  *
@@ -29,7 +29,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   llmRetryEvents,
   makeAgent,
   runAgentStep,
@@ -49,12 +49,12 @@ afterEach(async () => {
 })
 
 describe('always-mode cap at the agent/request boundary (spec §2 clause 5 / ADR-2)', () => {
-  it('switches only once always-mode retries reach the cap; below the cap the request passes unchanged and request-error is not preempted', async () => {
+  it('switches only once always-mode retries reach the cap; below the cap the request passes unchanged and request-finish is not preempted', async () => {
     const { agent } = makeAgent('cap-gate', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], alwaysModeRetryCap: 3 }))
 
     // Below the cap (2 always retries): the request passes unchanged, effort
-    // and all; a non-trigger request-error (the always backoff path) is NOT
+    // and all; a non-trigger request-finish (the always backoff path) is NOT
     // preempted by the fallback.
     appendLlmRetry(agent, { turn: 1, step: 1, provider: 'mock', mode: 'always', retry: 1 })
     appendLlmRetry(agent, { turn: 1, step: 1, provider: 'mock', mode: 'always', retry: 2 })
@@ -65,7 +65,7 @@ describe('always-mode cap at the agent/request boundary (spec §2 clause 5 / ADR
     })
     expect(below).toEqual({ provider: 'mock', model: 'gpt-4o', reasoningEffort: 'high' as ReasoningEffortId })
     expect(switchEvents(agent)).toHaveLength(0)
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
 
     // At the cap (3rd always retry): the next buildRequest switches. The hop

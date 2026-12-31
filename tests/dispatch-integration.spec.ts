@@ -37,7 +37,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   makeAgent,
   switchEvents,
 } from './support/harness.ts'
@@ -164,7 +164,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
     // Failure on the injected route: the trigger-code decision still applies
     // (no durable event, issue #52), and the dispatch block does not
     // re-evaluate (once-marker).
-    const action = await dispatchRequestError(ctx, agent, { provider: 'anthropic' })
+    const action = await dispatchRequestFinish(ctx, agent, { provider: 'anthropic' })
     expect(action).toEqual({ kind: 'retry' })
     expect(switchEvents(agent)).toHaveLength(0)
 
@@ -218,7 +218,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
     expect(injected).toEqual({ provider: 'first', model: 'one' })
 
     // The injected route fails: the switch must stay on the role's chain.
-    const action = await dispatchRequestError(ctx, agent, { provider: 'first' })
+    const action = await dispatchRequestFinish(ctx, agent, { provider: 'first' })
     expect(action).toEqual({ kind: 'retry' })
     const switched = await dispatchRequest(ctx, agent, { provider: 'first', model: 'one' })
     expect(switched).toEqual({ provider: 'second', model: 'two' })
@@ -226,7 +226,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
     // The chain's LAST entry fails too: `fallback: 'none'` appends no
     // rootChain tail, so there is no switch target left — `root/zero` must
     // never leak into this role's walk.
-    const exhausted = await dispatchRequestError(ctx, agent, { provider: 'second' })
+    const exhausted = await dispatchRequestFinish(ctx, agent, { provider: 'second' })
     expect(exhausted).toBeUndefined()
     const still = await dispatchRequest(ctx, agent, { provider: 'second', model: 'two' })
     expect(still).toEqual({ provider: 'second', model: 'two' })
@@ -242,7 +242,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
       roles: { list: [{ id: 'coder', persona: '', chain: ['first/one', 'second/two'], fallback: 'none' }], rules: [] },
     }))
 
-    const action = await dispatchRequestError(ctx, agent, { provider: 'mock' })
+    const action = await dispatchRequestFinish(ctx, agent, { provider: 'mock' })
     expect(action).toEqual({ kind: 'retry' })
     // The role chain must not leak into a root-origin walk.
     const switched = await dispatchRequest(ctx, agent, { provider: 'root', model: 'zero' })
@@ -274,7 +274,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
     // remembered id must stop resolving: no rule matches, so the decision is
     // `inherit` → the bare rootChain target, not the removed role's chain.
     await ctx.settings.update(FALLBACKS_PROFILE_ENTRY, { roles: { list: [], rules: [] } })
-    const action = await dispatchRequestError(ctx, agent, { provider: 'first' })
+    const action = await dispatchRequestFinish(ctx, agent, { provider: 'first' })
     expect(action).toEqual({ kind: 'retry' })
     const switched = await dispatchRequest(ctx, agent, { provider: 'first', model: 'one' })
     expect(switched).toEqual({ provider: 'root', model: 'zero' })
@@ -309,7 +309,7 @@ describe('failure-time fallback path after dispatch injection (regression + I-00
     // role is recorded once per agent (never re-recorded), so a blanket map
     // clear here would drop this child to `inherit` → the NEW rootChain entry.
     await ctx.settings.update(FALLBACKS_PROFILE_ENTRY, { rootChain: ['other/root'] })
-    const action = await dispatchRequestError(ctx, agent, { provider: 'first' })
+    const action = await dispatchRequestFinish(ctx, agent, { provider: 'first' })
     expect(action).toEqual({ kind: 'retry' })
     const switched = await dispatchRequest(ctx, agent, { provider: 'first', model: 'one' })
     expect(switched).toEqual({ provider: 'second', model: 'two' })

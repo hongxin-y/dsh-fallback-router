@@ -19,7 +19,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { apply, blockedAttempts, stateStore } from '../src/index.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { appendLlmRetry, cfg, dispatchRequest, dispatchRequestError, makeAgent, switchEvents } from './support/harness.ts'
+import { appendLlmRetry, cfg, dispatchRequest, dispatchRequestFinish, makeAgent, switchEvents } from './support/harness.ts'
 
 let ctx: Context
 
@@ -64,7 +64,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
 
     // The chain head (anthropic) is OFF-allowlist; the switch must skip it and
     // take the first IN-allowlist candidate (deepseek), preserving order.
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
 
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
@@ -83,7 +83,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
 
     // 0.3.5 would switch to anthropic/claude-sonnet-4 — the allowlist empties
     // the intersection: no switch, no retry.
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
 
     expect(logs.some((message) => message.type === 'warn'
@@ -109,7 +109,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
     const { agent } = makeAgent('t3-off', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent' })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4'] }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
 
     // Policy off: the chain head applies even though it is on no allowlist —
@@ -131,7 +131,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
 
     // Step 1: mock fails → same-as-current drops mock, anthropic is
     // off-allowlist → switch to other/gpt-4o (first in-allowlist survivor).
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'other', model: 'gpt-4o' })
 
@@ -139,7 +139,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
     // on-allowlist, other is same-as-current, anthropic is off-allowlist →
     // the intersection is EMPTY: no switch. An implementation that let the
     // allowlist bypass the cooldown filter would switch back to mock here.
-    const second = await dispatchRequestError(ctx, agent, { provider: 'other', step: 2 })
+    const second = await dispatchRequestFinish(ctx, agent, { provider: 'other', step: 2 })
     expect(second).toBeUndefined()
     expect(blockedAttempts(ctx)?.get('t3-filters')?.route).toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
 
@@ -157,7 +157,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
     })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4'] }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
     expect(logs.some((message) => message.type === 'warn'
       && String(message.args[0]).includes('unreadable'))).toBe(true)
@@ -178,7 +178,7 @@ describe('allowlist-constrained failure switching (spec D1, plan dsh-012 T3)', (
 
     // Root origin: the allowlist does not constrain the walk — 0.3.5 switch
     // to the chain head even though it is off-allowlist.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
     expect(config).toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
     expect(blockedAttempts(ctx)?.size).toBe(0)
@@ -228,7 +228,7 @@ describe('guarded policy read (qc fix wave W-002 + S-hard)', () => {
 
     // Step 1 — live read proves enabled; the switch lands on the first
     // in-allowlist candidate (deepseek), not the head.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
 
@@ -239,7 +239,7 @@ describe('guarded policy read (qc fix wave W-002 + S-hard)', () => {
     // Step 2 — unprovable: the plugin-originated switch is skipped entirely
     // (no request, no blocked record) rather than reverting to an
     // unconstrained 0.3.5 walk.
-    const second = await dispatchRequestError(ctx, agent, { step: 2, provider: 'deepseek' })
+    const second = await dispatchRequestFinish(ctx, agent, { step: 2, provider: 'deepseek' })
     expect(second).toBeUndefined()
     expect(blockedAttempts(ctx)?.size).toBe(0)
     const kept = await dispatchRequest(ctx, agent, { provider: 'deepseek', model: 'deepseek-chat' }, { step: 2 })
@@ -258,14 +258,14 @@ describe('guarded policy read (qc fix wave W-002 + S-hard)', () => {
     const { agent } = makeAgent('s-hard-throw', { provider: 'mock', model: 'gpt-4o' }, { origin: 'subagent' })
     apply(ctx, cfg({ roleAutoMatch: false, rootChain: ['mock/gpt-4o', 'anthropic/claude-sonnet-4', 'deepseek/deepseek-chat'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
 
     explode = true
     // The decision read throws, the warn fires, and the unprovable state keeps
     // the off-allowlist head unsent.
-    const second = await dispatchRequestError(ctx, agent, { step: 2, provider: 'deepseek' })
+    const second = await dispatchRequestFinish(ctx, agent, { step: 2, provider: 'deepseek' })
     expect(second).toBeUndefined()
     expect(blockedAttempts(ctx)?.size).toBe(0)
     expect(logs.some((message) => message.type === 'warn'
@@ -282,14 +282,14 @@ describe('guarded policy read (qc fix wave W-002 + S-hard)', () => {
 
     // Step 1 — the live read resolves disabled: the head switches exactly as
     // 0.3.5 and the agent is never marked restricted.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
 
     unprovide()
     // Step 2 — still disabled (not fail-closed): the walk takes the next
     // surviving candidate with no allowlist filter.
-    expect(await dispatchRequestError(ctx, agent, { step: 2, provider: 'anthropic' })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { step: 2, provider: 'anthropic' })).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'anthropic', model: 'claude-sonnet-4' }, { step: 2 }))
       .toEqual({ provider: 'deepseek', model: 'deepseek-chat' })
     expect(blockedAttempts(ctx)?.size).toBe(0)

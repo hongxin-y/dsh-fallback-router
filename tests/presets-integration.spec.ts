@@ -31,7 +31,7 @@ import { FALLBACKS_PROFILE_ENTRY, type FallbacksConfigGateway } from '../src/gat
 import { presetRoles } from '../src/presets.ts'
 import { MemorySettings } from './support/memory-settings.ts'
 import { settle } from './support/settle.ts'
-import { cfg, dispatchRequestError, makeAgent } from './support/harness.ts'
+import { cfg, dispatchRequestFinish, makeAgent } from './support/harness.ts'
 
 /** Track every test context and dispose it after the case (settings/gateway effects hygiene). */
 const contexts = new Set<Context>()
@@ -317,7 +317,7 @@ describe('bundled preset self-declaration (real apply)', () => {
 
     // The fallback runtime dispatches normally without a settings service.
     const { agent } = makeAgent('headless-agent', { provider: 'mock', model: 'gpt-4o' })
-    const action = await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
+    const action = await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
     expect(action).toEqual({ kind: 'retry' })
 
     // Give any (incorrectly) scheduled fire its activation window (a tick +

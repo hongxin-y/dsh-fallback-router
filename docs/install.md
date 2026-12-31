@@ -5,6 +5,7 @@ This document explains how to load `dsh-fallback-router` into a dsh profile, ver
 ## Prerequisites
 
 - A working dsh runtime (`$DSH_HOME`, defaults to `~/.dsh`) and the profile you want to install into (e.g. `desktop`, `web`).
+- DeepSeek Harness on the 0.4 line, starting at `0.4.0-rc.2`: the plugin's `engines.dsh` and `@deepseek-ai/*` peer ranges target that host API.
 - A session restart after installation: the plugin's host half and client half load on the next start.
 - Building from source needs **node** (`>= 22`) and **pnpm** (`>= 10`). A GitHub install builds on the target machine (the package's `prepare` script runs `pnpm run build`); nothing needs to be installed by hand.
 
@@ -47,7 +48,7 @@ Approval means that package's code may execute on your machine at install time �
 
 A dsh profile is an ordered list of bundle layers: `@deepseek-ai/dsh-base` (which contains the llm-retry plugin) → the app layers → `dsh-fallback-router` (appended by `add`).
 
-**`dsh-fallback-router` must sit after llm-retry.** Its `agent/request-error` listener has to compose after llm-retry, so it only steps in once the retry budget is spent; a reversed order would let retryable failures reach this plugin first and preempt llm-retry's backoff. `add` appends to the end of the list, which already satisfies this — no manual edit needed. If you do edit `$DSH_HOME/profiles/<profile>/package.json` by hand, keep `@deepseek-ai/dsh-base` before this plugin.
+**`dsh-fallback-router` must sit after llm-retry.** Its `agent/request-finish` listener has to compose after llm-retry, so it only steps in once the retry budget is spent; a reversed order would let retryable failures reach this plugin first and preempt llm-retry's backoff. `add` appends to the end of the list, which already satisfies this — no manual edit needed. If you do edit `$DSH_HOME/profiles/<profile>/package.json` by hand, keep `@deepseek-ai/dsh-base` before this plugin.
 
 ## 2. Local directory install (development)
 

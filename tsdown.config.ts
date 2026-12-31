@@ -25,11 +25,23 @@
  * - `dts: false`: declarations come from `tsc` (tsconfig
  *   `emitDeclarationOnly`), keeping the `dist/*.d.ts` layout stable.
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { defineConfig } from 'tsdown'
+
+// Bake the manifest version into the host bundle. Resolving `../package.json`
+// from the built module at runtime breaks when `dist` is a junction and Node
+// loads it through its real path in the artifact store (no package.json there).
+const packageVersion = (JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')) as {
+  version: string
+}).version
 
 export default defineConfig({
   name: 'dsh-fallback-router',
   entry: ['./.build/host/index.js'],
+  define: {
+    __DSH_FALLBACK_ROUTER_VERSION__: JSON.stringify(packageVersion),
+  },
   outDir: 'dist',
   format: ['esm'],
   platform: 'node',

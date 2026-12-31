@@ -5,7 +5,7 @@
  * real `@deepseek-ai/dsh-settings` mounted over an in-memory provider
  * (`tests/support/memory-settings.ts`).
  *
- * Covers the request-error 閳?request switch closed loop, role resolution +
+ * Covers the request-finish 閳?request switch closed loop, role resolution +
  * chain concatenation under the new model (spec 鎼?: root with no matching
  * rule 閳?built-in `'inherit'` 閳?`rootChain`; a matching rule 閳?the declared
  * role's chain with append-not-replace inherit; `'none'` isolation; an
@@ -40,7 +40,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   makeAgent,
   llmRetryEvents,
   normalPolicy,
@@ -75,12 +75,12 @@ function role(id: string, chain: string[], fallback: 'inherit-root' | 'none' = '
   return { id, persona: '', chain, fallback }
 }
 
-describe('request-error 閳?request switch closed loop', () => {
+describe('request-finish 閳?request switch closed loop', () => {
   it('decides on a trigger code, records the switch, and applies it at the next request', async () => {
     const { agent } = makeAgent('agent-loop', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write (issue #52): the switch happens but no durable event is written.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -105,7 +105,7 @@ describe('request-error 閳?request switch closed loop', () => {
     const { agent } = makeAgent('agent-nontrigger', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    const action = await dispatchRequestError(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })
+    const action = await dispatchRequestFinish(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -114,7 +114,7 @@ describe('request-error 閳?request switch closed loop', () => {
     const { agent } = makeAgent('agent-noop', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg())
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -126,7 +126,7 @@ describe('request-error 閳?request switch closed loop', () => {
     const { agent } = makeAgent('agent-inactive', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg())
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -145,7 +145,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the switch still routes to the rootChain.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -163,7 +163,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the switch still routes to the role chain.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -186,7 +186,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the switch still routes to the declared
     // chain (other/gpt-4o), not the rootChain fallback (third/x) 閳?proving the
@@ -213,7 +213,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the switch still routes to the appended
     // rootChain tail (third/x) 閳?the concatenation is proven by the route.
@@ -233,12 +233,12 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
     }))
 
     // First failure: role chain wins 閳?other/gpt-4o.
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     setRoute('other', 'gpt-4o')
 
     // Same-step failure at other: the only role-chain candidate equals the
     // current model and rootChain must NOT be consulted ('none') 閳?no-op.
-    const second = await dispatchRequestError(ctx, agent, { provider: 'other' })
+    const second = await dispatchRequestFinish(ctx, agent, { provider: 'other' })
     expect(second).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -250,7 +250,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       roles: { list: [], rules: [{ role: 'inherit' }] },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the explicit 'inherit' rule still routes
     // to the rootChain target.
@@ -275,7 +275,7 @@ describe('role resolution + chain concatenation (spec 鎼?)', () => {
       && String(message.args[0]).includes('legacy config keys detected'))).toBe(true)
 
     // Decision: resolveRole warns and resolves to 'inherit' 閳?rootChain.
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the fallback still routes to rootChain.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -348,9 +348,9 @@ describe('default-config no-op (AC-3: enabled default OFF flips nothing at runti
     // default-value flip does not change the runtime gating).
     apply(ctx, defaultFallbacksConfig)
 
-    // request-error: the trigger code would enter the decision path if the
+    // request-finish: the trigger code would enter the decision path if the
     // switch were on; with the default config it passes through untouched.
-    const action = await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
+    const action = await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
 
@@ -388,8 +388,10 @@ describe('coexistence order with llm-retry (registered first)', () => {
   it('lets llm-retry own retryable failures until its budget is exhausted', async () => {
     const { agent } = makeAgent('agent-coexist', { provider: 'mock', model: 'gpt-4o' })
     let budget = 1
-    ctx.on('agent/request-error', async (payload, next) => {
-      if (payload.failure.code === 'RATE_LIMIT' && budget > 0) {
+    ctx.on('agent/request-finish', async (payload, next) => {
+      if (payload.reason.kind !== 'error'
+        && payload.reason.kind !== 'aborted') return next()
+      if (payload.reason.failure.code === 'RATE_LIMIT' && budget > 0) {
         budget -= 1
         return { kind: 'retry' }
       }
@@ -398,17 +400,17 @@ describe('coexistence order with llm-retry (registered first)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
     // Retryable code within budget: llm-retry owns recovery, fallback never runs.
-    const owned = await dispatchRequestError(ctx, agent, { failure: { message: '429', code: 'RATE_LIMIT' } })
+    const owned = await dispatchRequestFinish(ctx, agent, { failure: { message: '429', code: 'RATE_LIMIT' } })
     expect(owned).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.stepFailures.switchCount ?? 0).toBe(0)
 
     // Budget exhausted: llm-retry delegates; the trigger code reaches fallback.
-    const delegated = await dispatchRequestError(ctx, agent, { failure: { message: '429', code: 'RATE_LIMIT' } })
+    const delegated = await dispatchRequestFinish(ctx, agent, { failure: { message: '429', code: 'RATE_LIMIT' } })
     expect(delegated).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.stepFailures.switchCount ?? 0).toBe(1)
 
     // Never-retryable code (AUTH): llm-retry delegates immediately.
-    const auth = await dispatchRequestError(ctx, agent, { failure: { message: 'bad key', code: 'AUTH' } })
+    const auth = await dispatchRequestFinish(ctx, agent, { failure: { message: 'bad key', code: 'AUTH' } })
     expect(auth).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.stepFailures.switchCount ?? 0).toBe(2)
   })
@@ -417,13 +419,15 @@ describe('coexistence order with llm-retry (registered first)', () => {
 describe('always mode: downstream first, cap at agent/request (ADR-2)', () => {
   it('passes non-trigger failures through (llm-retry always backoff owns them)', async () => {
     const { agent } = makeAgent('agent-always', { provider: 'mock', model: 'gpt-4o' })
-    ctx.on('agent/request-error', async (payload, next) => {
+    ctx.on('agent/request-finish', async (payload, next) => {
+      if (payload.reason.kind !== 'error'
+        && payload.reason.kind !== 'aborted') return next()
       const downstream = await next()
       if (downstream?.kind === 'retry') return downstream
       appendLlmRetry(agent, {
         turn: payload.turn,
         step: payload.step,
-        provider: payload.provider,
+        provider: payload.config.provider,
         mode: 'always',
         policyKey: 'always',
         retry: 1,
@@ -433,12 +437,12 @@ describe('always mode: downstream first, cap at agent/request (ADR-2)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
     // Non-trigger code under always mode: fallback must NOT preempt the backoff.
-    const action = await dispatchRequestError(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })
+    const action = await dispatchRequestFinish(ctx, agent, { failure: { message: 'busy', code: 'TIMEOUT' } })
     expect(action).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.stepFailures.switchCount ?? 0).toBe(0)
 
     // Trigger code: the downstream (fallback) decision wins, llm-retry honors it.
-    const auth = await dispatchRequestError(ctx, agent, { failure: { message: 'bad key', code: 'AUTH' } })
+    const auth = await dispatchRequestFinish(ctx, agent, { failure: { message: 'bad key', code: 'AUTH' } })
     expect(auth).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.stepFailures.switchCount ?? 0).toBe(1)
   })
@@ -531,7 +535,7 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -549,7 +553,7 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the wildcard resolves to other/gpt-4o.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -567,7 +571,7 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the exact entry survives (no existence filter).
     expect(switchEvents(agent)).toHaveLength(0)
@@ -583,7 +587,7 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
 
     // Exact-entry chains only: the existence probe is pure waste on the
     // error-recovery critical path 閳?it must not run at all.
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the exact-entry switch still applies.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -602,7 +606,7 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
       },
     }))
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the wildcard resolves via one catalog probe.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -615,13 +619,13 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
     // Failure 1: mock/gpt-4o 閳?other/gpt-4o (mock is now cooled AND step-failed).
-    const first = await dispatchRequestError(ctx, agent)
+    const first = await dispatchRequestFinish(ctx, agent)
     expect(first).toEqual({ kind: 'retry' })
     setRoute('other', 'gpt-4o')
 
     // Failure 2 in the same step: mock (cooldown + failed) and other (== current)
     // are both excluded 閳?no candidate 閳?passthrough, original error semantics.
-    const second = await dispatchRequestError(ctx, agent, { provider: 'other' })
+    const second = await dispatchRequestFinish(ctx, agent, { provider: 'other' })
     expect(second).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -630,13 +634,13 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
     const { agent, setRoute } = makeAgent('agent-cooldown', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    const first = await dispatchRequestError(ctx, agent)
+    const first = await dispatchRequestFinish(ctx, agent)
     expect(first).toEqual({ kind: 'retry' })
     setRoute('other', 'gpt-4o')
 
     // New step: the failed set reset, but mock is still in cooldown 閳?still no
     // switch back (revert waits for cooldown expiry 閳?US-4).
-    const second = await dispatchRequestError(ctx, agent, { provider: 'other', step: 2 })
+    const second = await dispatchRequestFinish(ctx, agent, { provider: 'other', step: 2 })
     expect(second).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -645,12 +649,12 @@ describe('decision-path candidate filtering (T2 review Important #1)', () => {
     const { agent, setRoute } = makeAgent('agent-valve', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['b/x', 'c/x', 'd/x'], maxSwitchesPerStep: 2 }))
 
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     setRoute('b', 'x')
-    expect((await dispatchRequestError(ctx, agent, { provider: 'b' }))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent, { provider: 'b' }))).toEqual({ kind: 'retry' })
     setRoute('c', 'x')
     // switchCount is 2 閳?2 閳?no decision even though d/x is available.
-    const third = await dispatchRequestError(ctx, agent, { provider: 'c' })
+    const third = await dispatchRequestFinish(ctx, agent, { provider: 'c' })
     expect(third).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -670,7 +674,7 @@ describe('switch log skip reasons (spec 鎼? 鐞涘奔璐熼崣顖濐潌閹? T3 
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o', 'third/x'] }))
 
     // Failure 1: mock is the current model 閳?same-as-current; other/gpt-4o wins.
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     expect(switchLogCandidates(logs, 0)).toEqual([
       'mock/gpt-4o (skipped: same-as-current)',
       'other/gpt-4o',
@@ -680,7 +684,7 @@ describe('switch log skip reasons (spec 鎼? 鐞涘奔璐熼崣顖濐潌閹? T3 
 
     // Failure 2 at other (same step): mock is cooled AND step-failed (cooldown
     // wins precedence), other == current 閳?third/x wins.
-    expect((await dispatchRequestError(ctx, agent, { provider: 'other' }))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent, { provider: 'other' }))).toEqual({ kind: 'retry' })
     expect(switchLogCandidates(logs, 1)).toEqual([
       'mock/gpt-4o (skipped: cooldown)',
       'other/gpt-4o (skipped: same-as-current)',
@@ -702,7 +706,7 @@ describe('switch log skip reasons (spec 鎼? 鐞涘奔璐熼崣顖濐潌閹? T3 
       },
     }))
 
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     expect(switchLogCandidates(logs, 0)).toEqual([
       'other/gpt-4o (skipped: missing-id)',
       'local/gpt-4o',
@@ -776,11 +780,11 @@ describe('lazy per-agent state on agent/request (T3 review Minor 3)', () => {
     expect(eventReads).toBe(0)
   })
 
-  it('does not create a state entry when the request-error decision yields no candidate (F-004)', async () => {
+  it('does not create a state entry when the request-finish decision yields no candidate (F-004)', async () => {
     const { agent } = makeAgent('f004-noentry', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg())
 
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
     expect(stateStore(ctx)?.has(agent.id)).toBe(false)
     expect(stateStore(ctx)?.size).toBe(0)
   })
@@ -790,7 +794,7 @@ describe('lazy per-agent state on agent/request (T3 review Minor 3)', () => {
     // The only candidate equals the current model 閳?filtered as same-as-current.
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent)).toBeUndefined()
     expect(stateStore(ctx)?.has(agent.id)).toBe(false)
     expect(stateStore(ctx)?.size).toBe(0)
   })
@@ -830,11 +834,11 @@ describe('lazy per-agent state on agent/request (T3 review Minor 3)', () => {
     expect(stateStore(ctx)?.size).toBe(1)
   })
 
-  it('applies a pending switch from request-error without growing the store', async () => {
+  it('applies a pending switch from request-finish without growing the store', async () => {
     const { agent } = makeAgent('agent-lazy-pending', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.size).toBe(1)
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
     expect(config).toEqual({ provider: 'other', model: 'gpt-4o' })
@@ -847,12 +851,12 @@ describe('per-agent state lifecycle', () => {
     const { agent, setRoute } = makeAgent('agent-disposed', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     ctx.emit('agent/disposed', { agent })
     setRoute('other', 'gpt-4o')
 
     // State gone: mock is no longer cooled/failed 閳?switch back is possible.
-    const after = await dispatchRequestError(ctx, agent, { provider: 'other' })
+    const after = await dispatchRequestFinish(ctx, agent, { provider: 'other' })
     expect(after).toEqual({ kind: 'retry' })
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -861,7 +865,7 @@ describe('per-agent state lifecycle', () => {
     const { agent } = makeAgent('agent-idle', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect((await dispatchRequestError(ctx, agent))).toEqual({ kind: 'retry' })
+    expect((await dispatchRequestFinish(ctx, agent))).toEqual({ kind: 'retry' })
     ctx.emit('agent/status', { agent, status: 'idle' })
 
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
@@ -892,7 +896,7 @@ describe('settings live re-read', () => {
     // onChange re-reads the source thunk (scope.get()) and re-applies.
     await ctx.settings.update(ns, { rootChain: ['third/x'] })
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the live-re-read switch routes to third/x.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -903,7 +907,7 @@ describe('settings live re-read', () => {
     // presence 閳?there is no `enabled: false` write any more, T2).
     await ctx.settings.update(ns, { rootChain: [] })
 
-    const inactive = await dispatchRequestError(ctx, agent)
+    const inactive = await dispatchRequestFinish(ctx, agent)
     expect(inactive).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
@@ -920,7 +924,7 @@ describe('startup validation + legacy warn (AC-4 warn-not-crash, US-4 migration 
     expect(logs.some((message) => message.type === 'warn'
       && String(message.args[0]).includes('invalid rootChain entry "nope"'))).toBe(true)
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     // Stop-write: no durable event; the valid entry still resolves.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -932,7 +936,7 @@ describe('startup validation + legacy warn (AC-4 warn-not-crash, US-4 migration 
     const { agent } = makeAgent('agent-invalid-only', { provider: 'mock', model: 'gpt-4o' })
     expect(() => apply(ctx, cfg({ rootChain: ['openai/'] }))).not.toThrow()
 
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })

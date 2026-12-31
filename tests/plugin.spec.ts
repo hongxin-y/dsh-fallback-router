@@ -3,7 +3,7 @@
  * Task 3's "small integration" upgraded to full composition coverage).
  *
  * Covers, through real waterfall dispatches against a mock ctx:
- * - the request-error → request closed loop (spec §5 table / ADR-4),
+ * - the request-finish → request closed loop (spec §5 table / ADR-4),
  * - the per-agent state machine (spec §5.1): pendingSwitch apply → clear →
  *   anti-replay, fresh-decision-supersedes, step-advance reset,
  *   `agent/disposed` + plugin dispose no-residual (spec §6),
@@ -41,7 +41,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   dispatchRequestProposal,
   LlmError,
   makeAgent,
@@ -134,7 +134,7 @@ describe('closed loop through the request boundary (real apply, ADR-4)', () => {
     })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const config = await dispatchRequestProposal(ctx, agent, {
       provider: FALLBACKS_PROVIDER,
       model: FALLBACKS_CHAIN_MODEL,
@@ -158,7 +158,7 @@ describe('per-agent state machine integration (spec §5.1)', () => {
     const { agent } = virtualAgent('sm-replay')
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const store = stateStore(ctx)
     expect(store?.peek(agent.id)?.pendingSwitch).toBeDefined()
 
@@ -203,13 +203,13 @@ describe('per-agent state machine integration (spec §5.1)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], cooldownMs: 0 }))
 
     // Step 1: mock fails → switch to other (mock is step-failed at step 1).
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 1 })).toEqual(virtualSeed())
     expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
 
     // Step 2 (advanced): other fails → mock is re-eligible — syncStep reset the
     // failed set for (1, 2) → revert to the main model.
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 2 })).toEqual(virtualSeed())
     // Stop-write: no durable event; the revert still pins mock/gpt-4o.
     expect(switchEvents(agent)).toHaveLength(0)
@@ -220,7 +220,7 @@ describe('per-agent state machine integration (spec §5.1)', () => {
     const { agent } = virtualAgent('sm-residual')
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const store = stateStore(ctx)
     expect(store?.size).toBe(1)
 
@@ -229,7 +229,7 @@ describe('per-agent state machine integration (spec §5.1)', () => {
     expect(store?.size).toBe(0)
     // …and the pinned hop is dropped with it.
     expect(forcedRouteOf(agent.session.id)).toBeUndefined()
-    expect(await dispatchRequestError(ctx, agent, { provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
     expect(switchEvents(agent)).toHaveLength(0)
 
     // Plugin dispose (the effect cleanup runs with the fiber) clears everything.
@@ -245,12 +245,12 @@ describe('cooldown / revert integration (US-4)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], cooldownMs: 60_000 }))
 
     // mock fails → switch to other; mock is cooled for 60s.
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 1 })).toEqual(virtualSeed())
     expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
 
     // Same step, other fails: mock is cooled AND step-failed → no candidate.
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1, provider: FALLBACKS_PROVIDER })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1, provider: FALLBACKS_PROVIDER })).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
 
@@ -260,15 +260,15 @@ describe('cooldown / revert integration (US-4)', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], cooldownMs: 10_000 }))
 
     // Step 1: mock fails → switch to other (mock cooled until T0 + 10s).
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 1 })).toEqual(virtualSeed())
 
     // Still inside the cooldown: mock is excluded → passthrough.
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1, provider: FALLBACKS_PROVIDER })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1, provider: FALLBACKS_PROVIDER })).toBeUndefined()
 
     // Cooldown expires → step 2: other fails → mock re-eligible → revert to main.
     vi.advanceTimersByTime(10_001)
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 2 })).toEqual(virtualSeed())
     // Stop-write: no durable event; the cooldown-expiry revert still pins
     // mock/gpt-4o.
@@ -282,10 +282,10 @@ describe('cooldown / revert integration (US-4)', () => {
     // Infinity TTL — mock never comes back within the session.
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], revertPolicy: 'never', cooldownMs: 0 }))
 
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1 })).toEqual({ kind: 'retry' })
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed(), { turn: 1, step: 1 })).toEqual(virtualSeed())
 
-    expect(await dispatchRequestError(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 1, step: 2, provider: FALLBACKS_PROVIDER })).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
   })
 })
@@ -328,7 +328,7 @@ describe('decision-path failure defense (F-005)', () => {
     const append = vi.fn(() => { throw new Error('append exploded') })
     session.append = append
     try {
-      const action = await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
+      const action = await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })
       expect(action).toEqual({ kind: 'retry' })
       // The pending switch still applies at the next request — as a pinned hop,
       // because the host freezes the request's own provider/model.
@@ -349,8 +349,8 @@ describe('no-op regression (AC-8)', () => {
     apply(ctx, cfg())
 
     // Failure path: no chain candidates → no decision → passthrough, no events.
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'no quota', code: 'QUOTA' } })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'no quota', code: 'QUOTA' } })).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
 
     // Request path: no pending switch, no cap → the seed passes through.
@@ -370,7 +370,7 @@ describe('no-op regression (AC-8)', () => {
 
     // The pending switch lands in the state store (stop-write: no durable
     // event — issue #52), and the next request build applies it.
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toEqual({ kind: 'retry' })
     expect(stateStore(ctx)?.peek(agent.id)?.pendingSwitch).toBeDefined()
     expect(await dispatchRequestProposal(ctx, agent, virtualSeed())).toEqual(virtualSeed())
     expect(forcedRouteOf(agent.session.id)).toEqual({ provider: 'other', model: 'gpt-4o', effort: '' })
@@ -392,7 +392,7 @@ describe('composition with model-selection (0.3.0-rc.1: the host owns the step r
     installModelSelectionStub(ctx)
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const config = await dispatchRequestProposal(ctx, agent, {
       ...virtualSeed(),
       reasoningEffort: 'high' as ReasoningEffortId,
