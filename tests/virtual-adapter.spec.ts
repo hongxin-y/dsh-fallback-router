@@ -51,7 +51,7 @@ import {
 } from '../src/virtual-adapter.ts'
 import { FALLBACKS_PROFILE_ENTRY } from '../src/gateway.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { alwaysPolicy, cfg, dispatchRequest, dispatchRequestError, dispatchRequestProposal, makeAgent } from './support/harness.ts'
+import { alwaysPolicy, cfg, dispatchRequest, dispatchRequestFinish, dispatchRequestProposal, makeAgent } from './support/harness.ts'
 
 const HEAD_PROVIDER = 'deepseek-official'
 const HEAD_MODEL = 'deepseek-flash'
@@ -325,7 +325,7 @@ describe('named chain virtual routes', () => {
         expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'error', failure } })
         // The first stream fails as peak ends. Its retries still belong to primary.
         vi.setSystemTime(new Date('2026-11-09T12:00:01+08:00'))
-        expect(await dispatchRequestError(ctx, agent, { provider, failure, signal })).toEqual({ kind: 'retry' })
+        expect(await dispatchRequestFinish(ctx, agent, { provider, failure, signal })).toEqual({ kind: 'retry' })
         expect(primary.calls).toHaveLength(attempt + 1)
         expect(stub.calls).toHaveLength(0)
         expect(valley.calls).toHaveLength(0)

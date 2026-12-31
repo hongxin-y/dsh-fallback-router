@@ -33,7 +33,7 @@ import { OFFICIAL_FLASH } from '../src/time-slots.ts'
 import { namedFallbackProvider, NAMED_FALLBACK_MODEL } from '../src/config.ts'
 import { selectorKey } from '../src/selectors.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { appendLlmRetry, cfg, dispatchRequest, dispatchRequestError, makeAgent, selectConcrete } from './support/harness.ts'
+import { appendLlmRetry, cfg, dispatchRequest, dispatchRequestFinish, makeAgent, selectConcrete } from './support/harness.ts'
 
 /** The virtual picker row as a request seed (exact strings, spec lock). */
 const virtualSeed = { provider: FALLBACKS_PROVIDER, model: FALLBACKS_CHAIN_MODEL }
@@ -79,18 +79,18 @@ describe('named chain request identity', () => {
       namedChains: [{ id: 'work', name: 'Work', chain: ['named/head', 'named/second', 'named/third', 'named/fourth'] }],
     }))
     await dispatchRequest(ctx, agent, namedSeed)
-    expect(await dispatchRequestError(ctx, agent, { provider: namedSeed.provider })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { provider: namedSeed.provider })).toEqual({ kind: 'retry' })
     let served = await dispatchRequest(ctx, agent, namedSeed)
     expect(served).toEqual({ provider: 'named', model: 'second' })
     expect(stateStore(ctx)?.peek(agent.id)?.cooldown.peek(selectorKey('named', 'head'))).toBeDefined()
     expect(stateStore(ctx)?.peek(agent.id)?.cooldown.peek(selectorKey(namedSeed.provider, namedSeed.model))).toBeUndefined()
 
     for (const model of ['third', 'fourth']) {
-      expect(await dispatchRequestError(ctx, agent, { provider: served.provider })).toEqual({ kind: 'retry' })
+      expect(await dispatchRequestFinish(ctx, agent, { provider: served.provider })).toEqual({ kind: 'retry' })
       served = await dispatchRequest(ctx, agent, namedSeed)
       expect(served).toEqual({ provider: 'named', model })
     }
-    expect(await dispatchRequestError(ctx, agent, { provider: served.provider })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { provider: served.provider })).toBeUndefined()
   })
 
   it('retains the named chain after an always-cap switch and a later trigger-code failure', async () => {
@@ -104,7 +104,7 @@ describe('named chain request identity', () => {
     appendLlmRetry(agent, { turn: 1, step: 1, provider: namedSeed.provider, mode: 'always', retry: 1 })
     const served = await dispatchRequest(ctx, agent, namedSeed)
     expect(served).toEqual({ provider: 'named', model: 'second' })
-    expect(await dispatchRequestError(ctx, agent, { provider: served.provider })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { provider: served.provider })).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, namedSeed)).toEqual({ provider: 'named', model: 'third' })
   })
 
@@ -116,7 +116,7 @@ describe('named chain request identity', () => {
     }))
     await dispatchRequest(ctx, agent, namedSeed)
     if (fallbackFirst) {
-      expect(await dispatchRequestError(ctx, agent, { provider: namedSeed.provider })).toEqual({ kind: 'retry' })
+      expect(await dispatchRequestFinish(ctx, agent, { provider: namedSeed.provider })).toEqual({ kind: 'retry' })
       expect(await dispatchRequest(ctx, agent, namedSeed)).toEqual({ provider: 'named', model: 'second' })
     }
     const manual = { provider: 'manual', model: 'chosen' }
@@ -124,7 +124,7 @@ describe('named chain request identity', () => {
     expect(await dispatchRequest(ctx, agent, manual)).toEqual(manual)
     // A concrete pick leaves the router-served route: the host freezes the step
     // selection, so a failure passes through instead of switching away.
-    expect(await dispatchRequestError(ctx, agent, { provider: manual.provider })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { provider: manual.provider })).toBeUndefined()
     expect(await dispatchRequest(ctx, agent, manual)).toEqual(manual)
   })
 })
@@ -264,13 +264,13 @@ describe('virtual-route pass-through (root agent/request never rewrites)', () =>
     // the SLOT-effective chain. The session is served by the slot head
     // (anthropic), so the failure is attributed to it and the first switch
     // moves past the head to the next candidate - never back onto it.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, virtualSeed))
       .toEqual({ provider: 'openai', model: 'gpt-4o' })
 
     // Second failure on that candidate: a custom row REPLACES the rootChain,
     // so the walk has nothing left to switch to and the failure passes through.
-    expect(await dispatchRequestError(ctx, agent, { provider: 'openai' })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { provider: 'openai' })).toBeUndefined()
     expect(await dispatchRequest(ctx, agent, virtualSeed)).toEqual({ provider: 'openai', model: 'gpt-4o' })
   })
 })
@@ -279,7 +279,7 @@ describe('virtual-route pass-through (root agent/request never rewrites)', () =>
  * Failure walk on the virtual route (plan model-change-notice-loop Task 2).
  *
  * Post-T1 the plugin serves a root-origin `FallbacksChain/Auto` seed unchanged,
- * so `agent/request-error` reports the VIRTUAL pair while the request was
+ * so `agent/request-finish` reports the VIRTUAL pair while the request was
  * really dispatched by `FallbacksChainAdapter.stream()` to the effective
  * chain's first dispatchable exact head. The walk must therefore start from
  * that head: anchored on the virtual pair it would treat the head that just
@@ -298,7 +298,7 @@ describe('failure walk anchored at the served head (root virtual route)', () => 
     // virtual pair, and the delegate dispatches to anthropic.
     expect(await dispatchRequest(ctx, agent, virtualSeed)).toEqual(virtualSeed)
 
-    expect(await dispatchRequestError(ctx, agent, { provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { provider: FALLBACKS_PROVIDER })).toEqual({ kind: 'retry' })
 
     const state = stateStore(ctx)?.peek(agent.id)
     // The decision starts at the route that really failed (the head) — so the

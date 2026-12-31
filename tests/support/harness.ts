@@ -2,10 +2,10 @@
  * Shared integration-test harness (plan Task 4). The drivers here are
  * extracted from Task 3's `tests/runtime.spec.ts` (real cordis waterfall
  * dispatch + fake agent/session) and extended with a mini agent-loop driver
- * that replays the loop's `buildRequest 閳?stream 閳?request-error 閳?retry?`
+ * that replays the loop's `buildRequest 閳?stream 閳?request-finish 閳?retry?`
  * semantics (mirrored from `packages/core/agent-loop/src/agent.ts`: build the
  * request through the `agent/request` waterfall, report the failure through
- * `agent/request-error` with the serving provider, re-enter `buildRequest` on
+ * `agent/request-finish` with the serving provider, re-enter `buildRequest` on
  * `{ kind: 'retry' }`, otherwise throw `new LlmError(failure.message,
  * failure.code, failure)` 閳?spec 鎼?).
  *
@@ -17,11 +17,11 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, RequestErrorAction } from '@deepseek-ai/dsh-agent'
-import { ProviderRequestId, createAssistantMessage } from '@deepseek-ai/dsh-llm'
+import type { Agent, RequestFinishAction } from '@deepseek-ai/dsh-agent'
+import { LlmAttemptId, ProviderRequestId, createAssistantMessage } from '@deepseek-ai/dsh-llm'
 import { RetryId } from '@deepseek-ai/dsh-llm-retry'
 import type {
-  LlmCallConfig, LlmFailure, ReasoningEffortId, ResolvedNormalRetryPolicy, ResolvedRetryPolicy,
+  FinishReason, LlmCallConfig, LlmFailure, ReasoningEffortId, ResolvedNormalRetryPolicy, ResolvedRetryPolicy,
 } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
@@ -276,8 +276,13 @@ export function emitAssistantMessage(
   })
 }
 
-/** Drive one `agent/request-error` waterfall (the loop's dispatch, spec 鎼? table). */
-export function dispatchRequestError(
+/**
+ * Drive one `agent/request-finish` waterfall (the loop's request-recovery
+ * seam since DSH 0.4). A scripted failure is reported as an `error` finish
+ * reason, mirroring the terminal finish chunk the loop receives from the LLM
+ * runtime. Pass `reason` directly to model a non-failure finish.
+ */
+export function dispatchRequestFinish(
   ctx: Context,
   agent: Agent,
   overrides: {
@@ -285,21 +290,31 @@ export function dispatchRequestError(
     step?: number
     provider?: string
     failure?: LlmFailure
+    reason?: FinishReason
     retryPolicy?: ResolvedRetryPolicy
     signal?: AbortSignal
   } = {},
-): Promise<RequestErrorAction> {
-  return ctx.waterfall('agent/request-error', {
+): Promise<RequestFinishAction> {
+  const provider = overrides.provider ?? (agent.session.requestHeader()?.config.provider ?? 'mock')
+  const model = agent.session.requestHeader()?.config.model ?? agent.options.model ?? ''
+  const failure = overrides.failure ?? { message: 'boom', code: 'AUTH' }
+  const reason: FinishReason = overrides.reason ?? { kind: 'error', failure }
+  const signal = overrides.signal ?? new AbortController().signal
+  const now = Date.now()
+  return ctx.waterfall('agent/request-finish', {
     agent,
     turn: overrides.turn ?? 1,
     step: overrides.step ?? 1,
-    // The loop reports the provider the REQUEST was built for 閳?for a session
+    attemptId: LlmAttemptId(`test-attempt-${overrides.turn ?? 1}-${overrides.step ?? 1}`),
+    // The loop reports the config the REQUEST was built for: for a session
     // served through the virtual delegate that is `FallbacksChain`, never the
     // concrete route the delegate happens to dispatch to.
-    provider: overrides.provider ?? (agent.session.requestHeader()?.config.provider ?? 'mock'),
-    failure: overrides.failure ?? { message: 'boom', code: 'AUTH' },
+    config: { provider, model },
+    reason,
+    startTime: now,
+    endTime: now,
     retryPolicy: overrides.retryPolicy,
-    signal: overrides.signal ?? new AbortController().signal,
+    signal,
   }, () => Promise.resolve(undefined))
 }
 
@@ -310,7 +325,7 @@ export function dispatchRequestError(
  * with the served route after buildRequest 閳?the effective config returned by
  * the waterfall is written back into the fake session's route, so
  * `currentModel` reads the actually-served provider/model on the next
- * `agent/request-error` without the test author hand-syncing `setRoute`.
+ * `agent/request-finish` without the test author hand-syncing `setRoute`.
  * `setRoute` degrades to an explicit override for tests that route manually.
  */
 /**
@@ -462,7 +477,7 @@ export interface StepResult {
 }
 
 export interface RunStepOptions {
-  /** Retry policy reported in every `agent/request-error` payload (the serving provider's policy). */
+  /** Retry policy reported in every `agent/request-finish` payload (the serving provider's policy). */
   retryPolicy?: ResolvedRetryPolicy
   /** Base config builder for each attempt; defaults to the current route. */
   seed?: (route: { provider: string; model: string }) => LlmCallConfig
@@ -471,7 +486,7 @@ export interface RunStepOptions {
 /**
  * Mini agent-loop driver (mirrors `agent-loop/src/agent.ts` step()): build the
  * request through `agent/request` (a pending switch applies here), report the
- * scripted failure through `agent/request-error`, re-enter the build on
+ * scripted failure through `agent/request-finish`, re-enter the build on
  * `{ kind: 'retry' }`, and end the step with the original failure's `LlmError`
  * on passthrough. The request header is logged (via `setRoute`) before each
  * failure dispatch, as the real loop does.
@@ -498,7 +513,7 @@ export async function runAgentStep(
     // The loop logs the request header (the config it built) before dispatch.
     setRoute(proposed.provider, proposed.model)
     if (failure === undefined) return { outcome: 'success', requests, proposals }
-    const action = await dispatchRequestError(ctx, agent, {
+    const action = await dispatchRequestFinish(ctx, agent, {
       provider: proposed.provider,
       failure,
       retryPolicy: options.retryPolicy,

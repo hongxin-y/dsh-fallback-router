@@ -11,7 +11,7 @@
  *   `apply` reads the Loader's live config reference, and the
  *   `settings/document-updated` listener re-derives the runtime caches —
  *   the old `installSection` setSource/onChange contract, spec §4).
- * - `agent/request-error` waterfall: inactive config (`isFallbackActive`) /
+ * - `agent/request-finish` waterfall: inactive config (`isFallbackActive`) /
  *   code — `triggerCodes`
  *   (**always mode included**) — `next()`; otherwise resolve role + chain,
  *   and when a candidate survives the filter (current / cooldown /
@@ -716,7 +716,7 @@ function pinnedEffortFor(
  * agent.model.select() before step preparation`
  *
  * (and the same for `reasoningEffort`). So a switch decided in
- * `agent/request-error` — mid-step, where `select()` is too late for the
+ * `agent/request-finish` — mid-step, where `select()` is too late for the
  * retry anyway — is recorded as the session's FORCED dispatch route; the
  * virtual delegate (`virtual-adapter.ts`) serves it on the retry while the
  * request itself keeps naming `FallbacksChain-*`.
@@ -1621,7 +1621,10 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     return failureMatches(config, route?.provider ?? provider, failure)
   }
 
-  ctx.on('agent/request-error', async ({ agent, step, provider, failure, signal }, next) => {
+  ctx.on('agent/request-finish', async ({ agent, step, config: callConfig, reason, signal }, next) => {
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+    const provider = callConfig.provider
+    const failure = reason.failure
     const config = source()
     const dispatch = dispatchFor(agent, provider, signal)
     if (!isFallbackActive(config) || !matchesRequestFailure(config, provider, failure, dispatch)) return next()
@@ -1658,10 +1661,13 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     return { kind: 'retry' }
   })
 
-  ctx.on('agent/request-error', async (
-    { agent, turn, step, provider, failure, signal },
+  ctx.on('agent/request-finish', async (
+    { agent, turn, step, config: callConfig, reason, signal },
     next,
   ) => {
+    if (reason.kind !== 'error' && reason.kind !== 'aborted') return next()
+    const provider = callConfig.provider
+    const failure = reason.failure
     const config = source()
     // Always mode delegates downstream first (llm-retry), so non-trigger
     // failures must pass through here too — the cap lives at agent/request
@@ -1813,7 +1819,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
     // `roleAutoMatch: false` and no explicit/dispatch-declared/rules role
     // the outcome is identical to today. Defensive: any throw in the
     // resolution/injection path warns and the request proceeds unchanged
-    // (mirror the `agent/request-error` defensive pattern).
+    // (mirror the `agent/request-finish` defensive pattern).
     if (isFallbackActive(config) && hasChains && agent.session?.header?.origin === 'subagent' && !dispatchInjected.has(agent.id)) {
       dispatchInjected.add(agent.id)
       try {
@@ -2048,7 +2054,7 @@ export function apply(ctx: Context, config: FallbacksConfig | LiveConfigRef = de
 
   // ── structural residue detection (merged from dsh-llm-response-guard) ────
   // The kernel reports a truncated tool call as a NORMAL stop, so no
-  // `agent/request-error` ever fires and the switch machinery above never gets
+  // `agent/request-finish` ever fires and the switch machinery above never gets
   // a chance. This observer reads the persisted assistant message instead: a
   // reply that ends inside tool markup while the step declared tools is a
   // dropped call, and it is fed through the SAME decision path as a coded

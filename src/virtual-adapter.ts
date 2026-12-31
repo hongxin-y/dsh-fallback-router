@@ -28,7 +28,7 @@
  * row; `stream()` is a THIN single-hop delegate to the effective chain head
  * through the host LLM runtime — no chain walk, no cooldown/caps/revert
  * bookkeeping, no state writes (a failure inside the delegate surfaces at
- * `agent/request-error`, where the existing engine walks from there).
+ * `agent/request-finish`, where the existing engine walks from there).
  * `resolveModel` proxies the current effective head's metadata when
  * resolvable (modalities/context-window/reasoning follow the head) with a
  * permissive default otherwise — never throws. `providerRetryPolicy` and
@@ -569,7 +569,7 @@ export class FallbacksChainAdapter extends LlmAdapter {
     if (options.provider !== FALLBACKS_PROVIDER && (options.model !== NAMED_FALLBACK_MODEL || named === undefined)) {
       throw LlmError.fromFailure({ message: 'llm-router: unknown named fallback route', code: UNDISPATCHABLE_HEAD_CODE })
     }
-    // A failure switch decided in `agent/request-error` pins the hop for THIS
+    // A failure switch decided in `agent/request-finish` pins the hop for THIS
     // session: the host already froze the step's selection (and rejects any
     // request-config rewrite), so the switch is honoured here, at dispatch.
     // A session-pinned route serves its first retry even when the chain

@@ -31,7 +31,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   makeAgent,
   switchEvents,
 } from './support/harness.ts'
@@ -52,9 +52,9 @@ describe('host-native baseline (patch-free plugin)', () => {
     const { agent } = makeAgent('native-trigger', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    // The decision path (request-error) and the switch apply (request) both
+    // The decision path (request-finish) and the switch apply (request) both
     // run against the real dsh-agent module — no marker, no patch, no mock.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
     expect(config).toEqual({ provider: 'other', model: 'gpt-4o' })
     // Stop-write (issue #52): the switch happens but no durable event is written.
@@ -76,7 +76,7 @@ describe('host-native baseline (patch-free plugin)', () => {
     const { agent } = makeAgent('native-noop', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg())
 
-    expect(await dispatchRequestError(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: { message: 'denied', code: 'AUTH' } })).toBeUndefined()
     expect(switchEvents(agent)).toHaveLength(0)
     const seed = { provider: 'mock', model: 'gpt-4o', temperature: 0.7 }
     expect(await dispatchRequest(ctx, agent, seed)).toEqual(seed)

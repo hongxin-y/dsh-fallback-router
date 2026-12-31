@@ -590,7 +590,7 @@ export function activeProfile(config: FallbacksConfig, now: Date, tz: string): M
   return models.find((profile) => profile.windows.length === 0) ?? models[0]
 }
 
-/** One LLM failure, as the `agent/request-error` waterfall reports it. */
+/** One LLM failure, as the `agent/request-finish` waterfall reports it. */
 export interface FailureLike {
   code?: string
   message?: string
@@ -609,7 +609,7 @@ export function failureMatches(
   failure: FailureLike,
 ): boolean {
   // Defensive: an emitter that ships no failure object must not make the
-  // retry/fallback handlers throw inside the `agent/request-error` waterfall.
+  // retry/fallback handlers throw inside the `agent/request-finish` waterfall.
   if (failure === undefined || failure === null) return false
   const models = config.models ?? []
   if (models.length === 0) return config.triggerCodes.includes(failure.code ?? '')
@@ -771,7 +771,7 @@ export function degenerateReason(
 
 /**
  * The retry policy for one provider: an explicit `providers[]` row wins, and
- * no row at all means "no retry here" (the request-error waterfall then goes
+ * no row at all means "no retry here" (the request-finish waterfall then goes
  * straight to the fallback switch). Retry is strictly opt-in per provider —
  * a default would make every install retry before it ever falls back.
  */

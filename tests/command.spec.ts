@@ -12,7 +12,7 @@ import { Context } from '@deepseek-ai/cordis'
 import type { CommandDefinition, CommandInvocation } from '@deepseek-ai/dsh-commands'
 import { apply } from '../src/index.ts'
 import { FALLBACKS_PROFILE_ENTRY } from '../src/gateway.ts'
-import { cfg, dispatchRequestError, makeAgent } from './support/harness.ts'
+import { cfg, dispatchRequestFinish, makeAgent } from './support/harness.ts'
 import { MemorySettings } from './support/memory-settings.ts'
 import {
   FALLBACKS_COMMAND_LOCALES,
@@ -869,7 +869,7 @@ describe('apply() wiring — conditional commands child', () => {
 
     const { agent } = makeAgent('cmd-agent', { provider: 'mock', model: 'gpt-4o' })
     // A real switch: cooldown on the source model (no durable event, issue #52).
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
 
     const result = registered[0]!.handler({
@@ -1210,7 +1210,7 @@ describe('apply() wiring — conditional commands child', () => {
 
     const { agent } = makeAgent('cmd-half-open', { provider: 'mock', model: 'gpt-4o' })
     // A real switch: mock is suppressed flat (n=1).
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     vi.useFakeTimers()
     try {
@@ -1246,7 +1246,7 @@ describe('apply() wiring — conditional commands child', () => {
     await vi.waitFor(() => expect(registered).toHaveLength(1))
 
     const { agent } = makeAgent('cmd-timer', { provider: 'mock', model: 'gpt-4o' })
-    const action = await dispatchRequestError(ctx, agent)
+    const action = await dispatchRequestFinish(ctx, agent)
     expect(action).toEqual({ kind: 'retry' })
     const result = registered[0]!.handler({
       commandId: 'x',

@@ -30,7 +30,7 @@ import {
   appendLlmRetry,
   cfg,
   dispatchRequest,
-  dispatchRequestError,
+  dispatchRequestFinish,
   emitAssistantMessage,
   makeAgent,
   type AgentHarness,
@@ -82,7 +82,7 @@ async function walkIntoHalfOpen(
   const { agent, setRoute } = handle
   let config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
   setRoute(config.provider, config.model)
-  const action = await dispatchRequestError(ctx, agent, {
+  const action = await dispatchRequestFinish(ctx, agent, {
     turn: 1,
     step: 1,
     failure: { message: 'boom', code: 'AUTH' },
@@ -93,7 +93,7 @@ async function walkIntoHalfOpen(
   setRoute(config.provider, config.model)
   // mock's cooldown lapses → half-open (lazy, at the next decision read).
   vi.setSystemTime(t0 + 301_000)
-  const probe = await dispatchRequestError(ctx, agent, {
+  const probe = await dispatchRequestFinish(ctx, agent, {
     turn: 2,
     step: 1,
     provider: 'anthropic',
@@ -122,7 +122,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       // one log line is not repeated (the marker is not a gate; both
       // requests are admitted).
       const { agent } = handle
-      const again = await dispatchRequestError(ctx, agent, {
+      const again = await dispatchRequestFinish(ctx, agent, {
         turn: 2,
         step: 1,
         provider: 'anthropic',
@@ -160,7 +160,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       const state = store.peek('probe-escalate')!
       // Half-open: the lapsed entry was dropped from the cooldown store.
       expect(state.cooldown.peek('mock/gpt-4o')).toBeUndefined()
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         turn: 2,
         step: 2,
         failure: { message: 'boom', code: 'AUTH' },
@@ -195,7 +195,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       setRoute(config.provider, config.model)
       const store = stateStore(ctx)!
       const state = store.peek('probe-5b')!
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         turn: 2,
         step: 2,
         failure: { message: 'boom', code: 'AUTH' },
@@ -274,7 +274,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       // fires rule 5b — which the never short-circuit must skip entirely.
       let config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }, { turn: 2, step: 2 })
       setRoute(config.provider, config.model)
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         turn: 2,
         step: 2,
         failure: { message: 'boom', code: 'AUTH' },
@@ -324,7 +324,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       // half-open line is emitted while the plugin is in timer mode.
       let config = await dispatchRequest(ctx, agent, { provider: 'anthropic', model: 'claude-3-5-sonnet' })
       expect(config).toEqual({ provider: 'anthropic', model: 'claude-3-5-sonnet' })
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         turn: 1,
         step: 1,
         provider: 'anthropic',
@@ -363,7 +363,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       vi.setSystemTime(t0 + 602_000)
       let config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }, { turn: 3, step: 1 })
       setRoute(config.provider, config.model)
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         turn: 3,
         step: 1,
         failure: { message: 'boom', code: 'AUTH' },
@@ -386,13 +386,13 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       // (1,1): mock fails → mock suppressed flat; switch to claude.
       let config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
       setRoute(config.provider, config.model)
-      await dispatchRequestError(ctx, agent, { turn: 1, step: 1, failure: { message: 'boom', code: 'AUTH' } })
+      await dispatchRequestFinish(ctx, agent, { turn: 1, step: 1, failure: { message: 'boom', code: 'AUTH' } })
       config = await dispatchRequest(ctx, agent, { provider: 'anthropic', model: 'claude-3-5-sonnet' }, { turn: 1, step: 1 })
       setRoute(config.provider, config.model)
       // mock's cooldown lapses → restored as the preferred candidate (timer).
       vi.setSystemTime(t0 + 301_000)
       // (2,1): claude fails → mock restored; claude suppressed flat.
-      await dispatchRequestError(ctx, agent, {
+      await dispatchRequestFinish(ctx, agent, {
         turn: 2,
         step: 1,
         provider: 'anthropic',
@@ -404,7 +404,7 @@ describe('half-open runtime integration (plan fallbacks-half-open-recovery P4)',
       // is still FLAT (300_000), never escalated (600_000) — and no recovery
       // entry or probe log was ever produced.
       vi.setSystemTime(t0 + 602_000)
-      await dispatchRequestError(ctx, agent, { turn: 3, step: 1, failure: { message: 'boom', code: 'AUTH' } })
+      await dispatchRequestFinish(ctx, agent, { turn: 3, step: 1, failure: { message: 'boom', code: 'AUTH' } })
       const state = stateStore(ctx)!.peek('timer-flat')!
       expect(state.cooldown.peek('mock/gpt-4o')).toBe(t0 + 602_000 + 300_000)
       expect(state.recovery.halfOpenEntries()).toEqual([])

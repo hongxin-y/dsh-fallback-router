@@ -18,7 +18,7 @@
  * role ("no specific role") NEVER injects — with `roleAutoMatch: false` and
  * no explicit/rules role the outcome is identical to today. Any throw in the
  * resolution/injection path warns and the request proceeds unchanged
- * (defensive, mirroring the `agent/request-error` pattern).
+ * (defensive, mirroring the `agent/request-finish` pattern).
  *
  * Uses the real plugin `apply()` against the harness fake agent/session (no
  * real dsh runtime); the auto-match LLM is always a stub (never a network
@@ -35,7 +35,7 @@ import { apply, chainHeads, stateStore } from '../src/index.ts'
 import { subagentSeamOf } from '../src/subagents-seam.ts'
 import { FALLBACKS_CHAIN_MODEL, FALLBACKS_PROVIDER } from '../src/virtual-adapter.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { cfg, dispatchRequest, dispatchRequestError, makeAgent, switchEvents } from './support/harness.ts'
+import { cfg, dispatchRequest, dispatchRequestFinish, makeAgent, switchEvents } from './support/harness.ts'
 
 let ctx: Context
 
@@ -270,7 +270,7 @@ describe('dispatch-time role injection', () => {
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'], roles: coderRoles() }))
 
     // Failure-time switch → pending trigger-code switch to other/gpt-4o.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     // First request: the pending switch applies and wins over the role-inject.
     const config = await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
     expect(config).toEqual({ provider: 'other', model: 'gpt-4o' })

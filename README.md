@@ -4,6 +4,8 @@
 
 Model routing and failure fallback for dsh (DeepSeek Harness). It merges `dsh-llm-fallbacks` and `dsh-llm-response-guard`: both "re-run this step on another route" and "this step's output is broken" are driven from one **model-configuration** surface.
 
+Requires DeepSeek Harness `0.4.0-rc.2` or a newer compatible 0.4 release.
+
 The difference in one line: you used to maintain four things separately (fallback chain, time slots, provider retry, residue detection); now you maintain one list of **model profiles** and everything else is compiled from it.
 
 ## 0. Install
@@ -106,7 +108,7 @@ A structural hit takes a different recovery path: `model.select()` to the next h
 
 Strictly per-provider opt-in: a provider absent from `providers` is never retried — it falls back immediately. The window is sliding: retrying stops once failures inside `windowMs` exceed `maxRetries`.
 
-> **Retry ownership**: the plugin consumes `agent/request-error` itself, so the built-in `@deepseek-ai/dsh-llm-retry` has to be switched off. Otherwise it burns its own five default attempts (`EMPTY_RESPONSE`/`RATE_LIMIT`/`SERVER`/`TIMEOUT`/`TRANSPORT`) before this plugin's per-provider rule is ever consulted:
+> **Retry ownership**: the plugin consumes `agent/request-finish` itself, so the built-in `@deepseek-ai/dsh-llm-retry` has to be switched off. Otherwise it burns its own five default attempts (`EMPTY_RESPONSE`/`RATE_LIMIT`/`SERVER`/`TIMEOUT`/`TRANSPORT`) before this plugin's per-provider rule is ever consulted:
 >
 > ```yaml
 > - id: llm-retry

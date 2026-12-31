@@ -18,7 +18,7 @@
  * Decision: the plugin fully stops writing durable `fallbacks/switch` events.
  * Switch decisions / cooldown / failure bookkeeping / switchCount / info
  * logs remain; only the durable event is gone. These pins freeze the commit
- * path (`agent/request-error`): after `commit()` fires a switch,
+ * path (`agent/request-finish`): after `commit()` fires a switch,
  * `agent.session.append` is NOT called and the session event stream
  * (`agent.session.snapshotEvents()`) contains no `fallbacks/switch` entry — while
  * pending/cooldown/failure/switchCount bookkeeping and the
@@ -30,7 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { apply, stateStore } from '../src/index.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { cfg, dispatchRequest, dispatchRequestError, makeAgent, switchEvents } from './support/harness.ts'
+import { cfg, dispatchRequest, dispatchRequestFinish, makeAgent, switchEvents } from './support/harness.ts'
 
 let ctx: Context
 
@@ -53,7 +53,7 @@ describe('does not write durable fallbacks/switch (commit path, issue #52)', () 
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
     try {
-      const action = await dispatchRequestError(ctx, agent, {
+      const action = await dispatchRequestFinish(ctx, agent, {
         failure: { message: 'quota exceeded', code: 'QUOTA' },
       })
       expect(action).toEqual({ kind: 'retry' })
@@ -71,7 +71,7 @@ describe('does not write durable fallbacks/switch (commit path, issue #52)', () 
     const { agent, setRoute } = makeAgent('stop-write-books', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    const action = await dispatchRequestError(ctx, agent, {
+    const action = await dispatchRequestFinish(ctx, agent, {
       failure: { message: 'quota exceeded', code: 'QUOTA' },
     })
     expect(action).toEqual({ kind: 'retry' })
@@ -99,7 +99,7 @@ describe('does not write durable fallbacks/switch (commit path, issue #52)', () 
     // on the target cannot switch back to the cooled mock (no candidate →
     // passthrough) — and still no event is written.
     setRoute('other', 'gpt-4o')
-    expect(await dispatchRequestError(ctx, agent, {
+    expect(await dispatchRequestFinish(ctx, agent, {
       provider: 'other',
       failure: { message: 'boom', code: 'AUTH' },
     })).toBeUndefined()

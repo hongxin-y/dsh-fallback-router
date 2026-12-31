@@ -1,7 +1,7 @@
 /**
  * Time-slot runtime seed tests (plan fallbacks-timeslots Task 2, P7).
  *
- * - Root-origin failure walks (`agent/request-error` → `decide()`) resolve
+ * - Root-origin failure walks (`agent/request-finish` → `decide()`) resolve
  *   the slot-effective chain via `resolveEffectiveChain` — the effective
  *   chain replaces the raw `rootChain` as the root role's
  *   `resolveChainViews` tail in BOTH primary and fallback-only modes.
@@ -26,7 +26,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply, stateStore } from '../src/index.ts'
 import { OFFICIAL_FLASH, type SlotRowConfig } from '../src/time-slots.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { cfg, dispatchRequest, dispatchRequestError, makeAgent, switchEvents } from './support/harness.ts'
+import { cfg, dispatchRequest, dispatchRequestFinish, makeAgent, switchEvents } from './support/harness.ts'
 
 /** A slot row that matches every UTC+8 instant (window 00:00–23:59). */
 const allDaySlotRow: SlotRowConfig = {
@@ -80,7 +80,7 @@ describe('root-origin failure walk seeds from the slot-effective chain (P7)', ()
     // 2026-08-18T04:00:00Z = 12:00 Asia/Shanghai — inside the slot window.
     vi.setSystemTime(new Date('2026-08-18T04:00:00Z'))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     // The session is served by the slot head (anthropic), so the walk moves
     // PAST it to the slot row's next entry — never to the all-day OFFICIAL_FLASH.
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
@@ -101,7 +101,7 @@ describe('root-origin failure walk seeds from the slot-effective chain (P7)', ()
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-08-18T04:00:00Z'))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'deepseek-official', model: 'deepseek-flash' })
   })
@@ -128,7 +128,7 @@ describe('root-origin failure walk seeds from the slot-effective chain (P7)', ()
     // wildcard cannot be dispatched), so the walk moves to the next exact one:
     // had the probe diverged from the resolution it would have targeted
     // `other/Auto` here instead.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'openai', model: 'gpt-4o-mini' })
   })
@@ -142,7 +142,7 @@ describe('root-origin failure walk seeds from the slot-effective chain (P7)', ()
     // The walk stays on the RAW rootChain: it moves from the served head
     // (legacy-a) to the next raw entry and never into the slot row's
     // anthropic/openai chain.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'other', model: 'legacy-b' })
   })
@@ -209,7 +209,7 @@ describe('分时切换 detection — per-root-agent last-winner marker (P7)', ()
 
     // The failure decision still works and walks the NEW slot chain — the
     // rotation did not consume the step valve or poison the cooldown.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'openai', model: 'gpt-4o' })
   })
@@ -259,7 +259,7 @@ describe('分时切换 detection — per-root-agent last-winner marker (P7)', ()
     await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' })
     expect(slotSwitchLogs(logs)).toHaveLength(0)
     // The failure walk stays on the raw rootChain (v0.2.2 verbatim).
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'other', model: 'legacy-b' })
   })

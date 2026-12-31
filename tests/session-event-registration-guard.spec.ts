@@ -17,7 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { apply } from '../src/index.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { cfg, dispatchRequest, dispatchRequestError, makeAgent, switchEvents } from './support/harness.ts'
+import { cfg, dispatchRequest, dispatchRequestFinish, makeAgent, switchEvents } from './support/harness.ts'
 
 let ctx: Context
 
@@ -72,7 +72,7 @@ describe('does not write durable fallbacks/switch (role-inject path, issue #52)'
     expect(await dispatchRequest(ctx, first.agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'anthropic', model: 'claude-sonnet-4' })
     // Agent B: trigger-code commit (retry action applies).
-    expect(await dispatchRequestError(ctx, second.agent, {
+    expect(await dispatchRequestFinish(ctx, second.agent, {
       failure: { message: 'quota exceeded', code: 'QUOTA' },
     })).toEqual({ kind: 'retry' })
 

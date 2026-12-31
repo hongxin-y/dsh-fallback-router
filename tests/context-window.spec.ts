@@ -31,7 +31,7 @@ import { apply, stateStore } from '../src/index.ts'
 import { FALLBACKS_CHAIN_MODEL, FALLBACKS_PROVIDER } from '../src/virtual-adapter.ts'
 import { OFFICIAL_FLASH } from '../src/time-slots.ts'
 import { MemorySettings } from './support/memory-settings.ts'
-import { cfg, dispatchRequest, dispatchRequestError, makeAgent } from './support/harness.ts'
+import { cfg, dispatchRequest, dispatchRequestFinish, makeAgent } from './support/harness.ts'
 
 /** The dsh failure the provider 400 "maximum context length" maps to. */
 const overflow = { message: "This model's maximum context length is 8192 tokens", code: 'CONTEXT_WINDOW_EXCEEDED' }
@@ -74,7 +74,7 @@ describe('commit scope — a context-window switch does not cool down the health
     const { agent } = makeAgent('cw-request-scoped', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
 
     const state = stateStore(ctx)?.peek(agent.id)
     // The switch itself is unchanged — same target, same reason — and carries
@@ -103,7 +103,7 @@ describe('commit scope — a context-window switch does not cool down the health
     const { agent } = makeAgent('cw-route-scoped', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'other/gpt-4o'] }))
 
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
 
     const state = stateStore(ctx)?.peek(agent.id)
     // No scope key on the pending switch: absent IS route-scoped (0.4.2 shape).
@@ -131,7 +131,7 @@ describe('commit scope — a context-window switch does not cool down the health
 
     // A context-window rejection on mock: request-scoped, so the recovery
     // consecutive-failure counter for mock/gpt-4o stays at 0.
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
     const state = stateStore(ctx)?.peek(agent.id)
     expect(state?.recovery.isHalfOpen('mock/gpt-4o')).toBe(false)
     expect(state?.cooldown.peek('mock/gpt-4o')).toBeUndefined()
@@ -140,7 +140,7 @@ describe('commit scope — a context-window switch does not cool down the health
     // n = 1 → FLAT cooldownMs. Had the context-window switch recorded a
     // recovery failure, this would be n = 2 → 600_000 (escalation ×2).
     setRoute('mock', 'gpt-4o')
-    expect(await dispatchRequestError(ctx, agent, { turn: 2, step: 1 })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 2, step: 1 })).toEqual({ kind: 'retry' })
     expect(state?.cooldown.peek('mock/gpt-4o')).toBe(t0 + 300_000)
   })
 })
@@ -163,7 +163,7 @@ describe('context-window candidate filter — skip what cannot fit either', () =
     const { agent } = makeAgent('cw-filter', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'small/tiny', 'big/wide'] }))
 
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'big', model: 'wide' })
     expect(switchLogCandidates(logs, 0)).toEqual([
@@ -188,7 +188,7 @@ describe('context-window candidate filter — skip what cannot fit either', () =
     const { agent } = makeAgent('cw-resolve', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'small/tiny', 'big/wide'] }))
 
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'big', model: 'wide' })
     expect(switchLogCandidates(logs, 0)).toEqual([
@@ -203,7 +203,7 @@ describe('context-window candidate filter — skip what cannot fit either', () =
     const { agent } = makeAgent('cw-unknown', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'small/tiny'] }))
 
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toEqual({ kind: 'retry' })
     expect(await dispatchRequest(ctx, agent, { provider: 'mock', model: 'gpt-4o' }))
       .toEqual({ provider: 'small', model: 'tiny' })
   })
@@ -213,7 +213,7 @@ describe('context-window candidate filter — skip what cannot fit either', () =
     const { agent } = makeAgent('cw-none-fit', { provider: 'mock', model: 'gpt-4o' })
     apply(ctx, cfg({ triggerCodes, rootChain: ['mock/gpt-4o', 'small/tiny'] }))
 
-    expect(await dispatchRequestError(ctx, agent, { failure: overflow })).toBeUndefined()
+    expect(await dispatchRequestFinish(ctx, agent, { failure: overflow })).toBeUndefined()
     expect(stateStore(ctx)?.size).toBe(0)
   })
 
@@ -225,12 +225,12 @@ describe('context-window candidate filter — skip what cannot fit either', () =
 
     // An AUTH walk over an exact chain: neither the existence probe (F-002)
     // nor the window lookup has anything to do.
-    expect(await dispatchRequestError(ctx, agent)).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent)).toEqual({ kind: 'retry' })
     expect(listModels).not.toHaveBeenCalled()
 
     // The same chain under a context-window trigger builds the lookup once per
     // decision, over the failing provider plus every candidate provider.
-    expect(await dispatchRequestError(ctx, agent, { turn: 2, step: 1, failure: overflow })).toEqual({ kind: 'retry' })
+    expect(await dispatchRequestFinish(ctx, agent, { turn: 2, step: 1, failure: overflow })).toEqual({ kind: 'retry' })
     expect(listModels.mock.calls.flat()).toEqual(['mock', 'other'])
   })
 
@@ -263,7 +263,7 @@ describe('context-window candidate filter — skip what cannot fit either', () =
       rootChain: ['small/tiny', 'mid/narrow', 'big/wide', OFFICIAL_FLASH],
     }))
 
-    expect(await dispatchRequestError(ctx, agent, {
+    expect(await dispatchRequestFinish(ctx, agent, {
       provider: FALLBACKS_PROVIDER,
       failure: overflow,
     })).toEqual({ kind: 'retry' })

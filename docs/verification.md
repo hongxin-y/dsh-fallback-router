@@ -212,7 +212,7 @@ Then restart the dsh web session so the host half and the client half load.
    picked a provider/model in the settings page / `settings.yaml`), a switch after a trigger-code failure **still happens
    and is recorded in the info log** (no durable `fallbacks/switch` event — issue #52 stop-write); but that step's routing may be re-applied by the outer model-selection listener (a model manually
    selected in the web front end is re-applied after the switch) — this is **host-native behavior** after removing the
-   local patch-marker coordination (documented degradation, see §4.7). request-error-triggered chains are unaffected;
+   local patch-marker coordination (documented degradation, see §4.7). request-finish-triggered chains are unaffected;
    without an active selection the request routes to the chain target. Spec and guides records:
    `.mstar/iterations/iter-20260811-fallbacks-mount-only/guides/role-and-model-selection-exploration.md`
    (Model-selection section).
@@ -288,7 +288,7 @@ Then restart the dsh web session so the host half and the client half load.
    model-selection (a provider/model picked in the settings page or `settings.yaml`), a switch after a trigger-code
    failure **still happens and is recorded in the info log** (no durable `fallbacks/switch` event is written — issue
    #52 stop-write), but that step's routing may be re-applied by the selection listener.
-3. **Scope**: request-error-triggered chains are unaffected; without an active model selection the request routes to the
+3. **Scope**: request-finish-triggered chains are unaffected; without an active model selection the request routes to the
    chain target. This is host-native behavior, not a plugin defect.
 4. **Spec/guide records**: `.mstar/iterations/iter-20260811-fallbacks-mount-only/guides/role-and-model-selection-exploration.md`
    (Model-selection section); the failure-time switch path is §4.3 step 3 above; the dispatch-injection variant of the

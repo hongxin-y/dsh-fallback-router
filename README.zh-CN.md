@@ -113,7 +113,7 @@ fallbacks:                  # 设置命名空间沿用 fallbacks，兼容旧配�
 
 语义是**严格逐 provider opt-in**：没写进 `providers` 的 provider 一次都不重试，失败直接走兜底链。窗口是滑动窗口——`windowMs` 内失败次数超过 `maxRetries` 才放弃重试。
 
-> **重试归属**：插件自己消费 `agent/request-error`，所以要把内置的 `@deepseek-ai/dsh-llm-retry` 关掉，否则它会先用自己的 5 次默认策略（`EMPTY_RESPONSE`/`RATE_LIMIT`/`SERVER`/`TIMEOUT`/`TRANSPORT`）把失败吃掉，本插件的 per-provider 规则永远轮不到：
+> **重试归属**：插件自己消费 `agent/request-finish`，所以要把内置的 `@deepseek-ai/dsh-llm-retry` 关掉，否则它会先用自己的 5 次默认策略（`EMPTY_RESPONSE`/`RATE_LIMIT`/`SERVER`/`TIMEOUT`/`TRANSPORT`）把失败吃掉，本插件的 per-provider 规则永远轮不到：
 >
 > ```yaml
 > - id: llm-retry
